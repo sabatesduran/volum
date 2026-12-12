@@ -485,7 +485,7 @@ jobs:
           "$ANDROID_HOME/build-tools/36.1.0/apksigner" verify --print-certs "$APK"
           VERSION="$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)"
           mkdir -p release
-          OUTPUT="release/Volum_Companion_${VERSION}_android_arm64.apk"
-          cp "$APK" "$OUTPUT"
-          sha256sum "$OUTPUT" > "$OUTPUT.sha256"
-          gh release upload "v$VERSION" "$OUTPUT" "$OUTPUT.sha256" --clobber
+          OUTPUT="Volum_Companion_${VERSION}_android_arm64.apk"
+          cp "$APK" "release/$OUTPUT"
+          (cd release && sha256sum "$OUTPUT" > "$OUTPUT.sha256")
+          gh release upload "v$VERSION" "release/$OUTPUT" "release/$OUTPUT.sha256" --clobber

@@ -5,6 +5,8 @@ on:
     paths:
       - "apps/mobile/**"
       - "crates/tauri-plugin-app-locale/**"
+      - "crates/volum-mesh/**"
+      - "crates/volum-transport/**"
       - "packages/companion-api/**"
       - "packages/design/**"
       - "packages/photo-room/**"
@@ -20,6 +22,8 @@ on:
     paths:
       - "apps/mobile/**"
       - "crates/tauri-plugin-app-locale/**"
+      - "crates/volum-mesh/**"
+      - "crates/volum-transport/**"
       - "packages/companion-api/**"
       - "packages/design/**"
       - "packages/photo-room/**"

@@ -5,7 +5,11 @@ description: Install Volum on macOS, Windows, or Linux.
 
 # Install Volum Desktop
 
-Download the current release from [GitHub Releases](https://github.com/sabatesduran/volum/releases/latest). Volum does not require an account or activation key.
+Choose your platform on the [download page](https://volum.didac.dev/#download) or see [GitHub Releases](https://github.com/sabatesduran/volum/releases/latest) for all installers and available checksums. Volum does not require an account or activation key.
+
+::: warning Upgrading to 0.4.0
+Back up the database, original files and photos first. Update the host before paired devices. Web imports from MakerWorld and Printables have been retired. Your files stay in the library. Read the [migration notes](../changelog) before updating.
+:::
 
 ## macOS
 

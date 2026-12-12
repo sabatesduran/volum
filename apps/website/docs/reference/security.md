@@ -20,7 +20,7 @@ Volum is private and local-first, but optional remote access still creates a net
 
 ## Transport
 
-On supported builds, Desktop Companion Access can run a persistent Tailscale node embedded in Volum and listen only inside the tailnet. System Tailscale mode uses the separately installed Tailscale app. Custom mode listens only on an explicitly selected private IP and can advertise a separate private HTTP or HTTPS origin.
+On supported builds, Desktop Companion Access can run a persistent Tailscale node embedded in Volum and listen only inside the tailnet. System Tailscale mode uses the separately installed Tailscale app. The [Cloudflare Tunnel preset](../desktop/companion-access#cloudflare-tunnel) restricts the Desktop listener to loopback and advertises a public HTTPS origin routed through Cloudflare. Custom mode listens only on an explicitly selected private IP and can advertise a separate private HTTP or HTTPS origin.
 
 Desktop and mobile accept trusted HTTPS. Plain HTTP is restricted to loopback, private IPv4/IPv6, link-local, Tailscale, or names that resolve entirely to private addresses. Public HTTP is blocked. Private HTTP relies on the selected LAN or VPN for confidentiality.
 
@@ -43,7 +43,7 @@ Uploads are streamed with size and type limits, then validated before managed im
 
 ## Backups and offline copies
 
-Desktop backup ZIPs contain private metadata such as paths, notes, tags, and source links. They are checksummed but not encrypted; protect their storage permissions.
+Desktop backup ZIPs contain private metadata such as paths, notes, and tags. They are checksummed but not encrypted; protect their storage permissions.
 
 Mobile offline data and Desktop mirrors can expose project information on an unlocked device. Use platform device encryption and revoke lost devices from the canonical host.
 

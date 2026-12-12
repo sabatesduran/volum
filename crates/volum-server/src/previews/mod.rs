@@ -7,6 +7,11 @@ use std::{
     path::Path,
     sync::Mutex,
 };
+pub(crate) use volum_mesh::Vec3;
+use volum_mesh::{
+    three_mf::{self, viewer_object_name, ThreeMfInstance, ThreeMfObject, Transform},
+    DESKTOP_TRIANGLES,
+};
 use zip::ZipArchive;
 
 const WIDTH: u32 = 480;
@@ -26,48 +31,6 @@ const TRIANGLE_KIND_PLATE_GRID_MAJOR: u8 = 3;
 const TRIANGLE_KIND_PLATE_BORDER: u8 = 4;
 const MAX_VIEWER_OBJECTS: usize = 4_096;
 static STEP_TESSELLATION_LOCK: Mutex<()> = Mutex::new(());
-
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Vec3 {
-    pub(crate) x: f32,
-    pub(crate) y: f32,
-    pub(crate) z: f32,
-}
-
-impl Vec3 {
-    pub(crate) fn new(x: f32, y: f32, z: f32) -> Self {
-        Self { x, y, z }
-    }
-
-    fn sub(self, other: Self) -> Self {
-        Self::new(self.x - other.x, self.y - other.y, self.z - other.z)
-    }
-
-    fn dot(self, other: Self) -> f32 {
-        self.x * other.x + self.y * other.y + self.z * other.z
-    }
-
-    fn cross(self, other: Self) -> Self {
-        Self::new(
-            self.y * other.z - self.z * other.y,
-            self.z * other.x - self.x * other.z,
-            self.x * other.y - self.y * other.x,
-        )
-    }
-
-    fn normalized(self) -> Self {
-        let length = self.dot(self).sqrt();
-        if length > f32::EPSILON {
-            Self::new(self.x / length, self.y / length, self.z / length)
-        } else {
-            Self::default()
-        }
-    }
-
-    fn finite(self) -> bool {
-        self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
-    }
-}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Bounds3 {
@@ -100,7 +63,7 @@ impl Bounds3 {
     }
 
     fn size(self) -> Vec3 {
-        self.max.sub(self.min)
+        self.max - self.min
     }
 
     fn center(self) -> Vec3 {
@@ -140,7 +103,11 @@ struct Projected {
 }
 
 pub fn render_thumbnail(path: &Path, extension: &str) -> Result<Vec<u8>, String> {
-    let mesh = load_mesh(path, extension)?;
+    let mesh = if extension == "3mf" {
+        parse_3mf(&std::fs::read(path).map_err(|error| error.to_string())?)?
+    } else {
+        load_mesh(path, extension)?
+    };
     rasterize(&mesh)
 }
 
@@ -148,7 +115,19 @@ pub(crate) fn load_mesh(path: &Path, extension: &str) -> Result<Mesh, String> {
     match extension {
         "stl" => parse_stl(&std::fs::read(path).map_err(|error| error.to_string())?),
         "obj" => parse_obj(&std::fs::read(path).map_err(|error| error.to_string())?),
-        "3mf" => parse_3mf(&std::fs::read(path).map_err(|error| error.to_string())?),
+        "3mf" => {
+            // Geometry analysis covers the full build without viewer-only plates or paint.
+            let file = File::open(path).map_err(|error| error.to_string())?;
+            let mut archive = ZipArchive::new(file).map_err(|error| error.to_string())?;
+            validate_archive(&mut archive)?;
+            let geometry =
+                three_mf::Model::read(&mut archive, three_mf::Mode::Analysis)?.geometry()?;
+            Ok(Mesh {
+                vertices: geometry.vertices,
+                triangles: geometry.triangles,
+                ..Mesh::default()
+            })
+        }
         "step" | "stp" => parse_step(path),
         "zip" => parse_archive(path),
         _ => Err(format!("No geometry loader for {extension}")),
@@ -334,123 +313,12 @@ fn parse_stl(bytes: &[u8]) -> Result<Mesh, String> {
 }
 
 fn parse_obj(bytes: &[u8]) -> Result<Mesh, String> {
-    let source = std::str::from_utf8(bytes).map_err(|_| "OBJ is not valid UTF-8".to_string())?;
-    let mut mesh = Mesh::default();
-    for line in source.lines() {
-        let values: Vec<_> = line.split_whitespace().collect();
-        match values.first().copied() {
-            Some("v") if values.len() >= 4 => {
-                let point = Vec3::new(
-                    values[1].parse().map_err(|_| "Invalid OBJ vertex")?,
-                    values[2].parse().map_err(|_| "Invalid OBJ vertex")?,
-                    values[3].parse().map_err(|_| "Invalid OBJ vertex")?,
-                );
-                if point.finite() {
-                    mesh.vertices.push(point);
-                }
-            }
-            Some("f") if values.len() >= 4 => {
-                let mut face = Vec::with_capacity(values.len() - 1);
-                for value in &values[1..] {
-                    let raw: i64 = value
-                        .split('/')
-                        .next()
-                        .unwrap_or_default()
-                        .parse()
-                        .map_err(|_| "Invalid OBJ face")?;
-                    let index = if raw < 0 {
-                        mesh.vertices.len() as i64 + raw
-                    } else {
-                        raw - 1
-                    };
-                    if index < 0 || index as usize >= mesh.vertices.len() {
-                        return Err("OBJ face references a missing vertex".into());
-                    }
-                    face.push(index as usize);
-                }
-                for index in 1..face.len() - 1 {
-                    mesh.triangles.push([face[0], face[index], face[index + 1]]);
-                }
-            }
-            _ => {}
-        }
-    }
-    ensure_mesh(mesh)
-}
-
-#[derive(Clone, Copy)]
-struct Transform([f32; 12]);
-
-impl Transform {
-    fn identity() -> Self {
-        Self([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0])
-    }
-
-    fn parse(value: Option<String>) -> Self {
-        let Some(value) = value else {
-            return Self::identity();
-        };
-        let values: Vec<f32> = value
-            .split_whitespace()
-            .filter_map(|item| item.parse().ok())
-            .collect();
-        if values.len() != 12 || !values.iter().all(|value| value.is_finite()) {
-            return Self::identity();
-        }
-        Self([
-            values[0], values[3], values[6], values[9], values[1], values[4], values[7],
-            values[10], values[2], values[5], values[8], values[11],
-        ])
-    }
-
-    fn apply(self, point: Vec3) -> Vec3 {
-        let m = self.0;
-        Vec3::new(
-            m[0] * point.x + m[1] * point.y + m[2] * point.z + m[3],
-            m[4] * point.x + m[5] * point.y + m[6] * point.z + m[7],
-            m[8] * point.x + m[9] * point.y + m[10] * point.z + m[11],
-        )
-    }
-
-    fn then(self, child: Self) -> Self {
-        let a = self.0;
-        let b = child.0;
-        let mut c = [0.0; 12];
-        for row in 0..3 {
-            for column in 0..3 {
-                c[row * 4 + column] = (0..3)
-                    .map(|axis| a[row * 4 + axis] * b[axis * 4 + column])
-                    .sum();
-            }
-            c[row * 4 + 3] =
-                a[row * 4] * b[3] + a[row * 4 + 1] * b[7] + a[row * 4 + 2] * b[11] + a[row * 4 + 3];
-        }
-        Self(c)
-    }
-
-    fn translation(self) -> Vec3 {
-        Vec3::new(self.0[3], self.0[7], self.0[11])
-    }
-}
-
-#[derive(Default)]
-struct ThreeMfObject {
-    name: Option<String>,
-    mesh: Mesh,
-    triangle_paint: Vec<Option<String>>,
-    components: Vec<ThreeMfInstance>,
-}
-
-struct ThreeMfInstance {
-    object_id: u32,
-    path: Option<String>,
-    transform: Transform,
-}
-
-#[derive(Default)]
-struct ThreeMfPart {
-    objects: HashMap<u32, ThreeMfObject>,
-    build: Vec<ThreeMfInstance>,
+    let geometry = volum_mesh::obj::parse(bytes, DESKTOP_TRIANGLES, |_| {})?;
+    ensure_mesh(Mesh {
+        vertices: geometry.vertices,
+        triangles: geometry.triangles,
+        ..Mesh::default()
+    })
 }
 
 fn parse_3mf(bytes: &[u8]) -> Result<Mesh, String> {
@@ -534,118 +402,50 @@ fn parse_3mf_archive<R: Read + Seek>(
                 .and_then(|entry| entry.name().ok().map(|name| name.into_owned()))
         })
         .collect();
-    let model_paths = archive_paths
-        .iter()
-        .filter(|name| name.to_ascii_lowercase().ends_with(".model"))
-        .cloned()
-        .collect::<Vec<_>>();
-    if model_paths.is_empty() {
-        return Err("3MF has no model document".into());
-    }
-    let root_path = model_paths
-        .iter()
-        .find(|path| path.eq_ignore_ascii_case("3D/3dmodel.model"))
-        .or_else(|| {
-            model_paths
-                .iter()
-                .find(|path| !path.to_ascii_lowercase().contains("/objects/"))
-        })
-        .unwrap_or(&model_paths[0])
-        .clone();
-    let mut parts = HashMap::new();
-    for path in &model_paths {
-        let entry = archive.by_name(path).map_err(|error| error.to_string())?;
-        parts.insert(normalize_3mf_path(path), parse_3mf_part(entry)?);
-    }
-    let has_face_paint = parts.values().any(|part| {
-        part.objects
-            .values()
-            .any(|object| object.triangle_paint.iter().any(|paint| paint.is_some()))
-    });
+    let model = three_mf::Model::read(&mut archive, three_mf::Mode::Viewer)?;
     let project = parse_3mf_project(&mut archive, &archive_paths)?;
     let selected_objects = project.selected_objects(selection)?;
-
-    let root_path = normalize_3mf_path(&root_path);
     let mut output = Mesh::default();
-    let mut stack = HashSet::new();
-    if let Some(root) = parts.get(&root_path) {
-        emit_build_plates(&project, selection, &root.build, &mut output)?;
-    }
-    let plate_triangle_count = output.triangles.len();
-    let mut target = ThreeMfEmitTarget {
-        stack: &mut stack,
-        output: &mut output,
-        face_colors: has_face_paint,
-    };
-    if let Some(root) = parts.get(&root_path) {
-        for item in &root.build {
-            if selected_objects.is_some_and(|objects| !objects.contains(&item.object_id)) {
-                continue;
-            }
-            let viewer_object_id = u32::try_from(target.output.objects.len() + 1)
-                .map_err(|_| "3MF contains too many objects for the viewer")?;
-            let triangle_start = target.output.triangles.len();
-            let object_name = project
-                .object_names
-                .get(&item.object_id)
-                .cloned()
-                .or_else(|| {
-                    root.objects
-                        .get(&item.object_id)
-                        .and_then(|object| object.name.clone())
-                });
-            emit_3mf_object(
-                &parts,
+    emit_build_plates(&project, selection, model.build(), &mut output)?;
+    let mut expansion = model.expansion();
+    let face_colors = model.has_paint();
+    for item in model.build() {
+        if selected_objects.is_some_and(|objects| !objects.contains(&item.object_id)) {
+            continue;
+        }
+        let viewer_object_id = u32::try_from(output.objects.len() + 1)
+            .map_err(|_| "3MF contains too many objects for the viewer")?;
+        let triangle_start = output.triangles.len();
+        let root_object = model.object(item)?;
+        let object_name = project
+            .object_names
+            .get(&item.object_id)
+            .cloned()
+            .or_else(|| root_object.name.clone());
+        expansion.visit(item, |object, transform, ancestors| {
+            let color = ancestors
+                .iter()
+                .rev()
+                .find_map(|(_, id)| project.object_color(*id))
+                .unwrap_or([216, 200, 170]);
+            emit_3mf_mesh(
+                object,
+                transform,
                 &project,
-                ThreeMfObjectInstance {
-                    part_path: &root_path,
-                    object_id: item.object_id,
-                    viewer_object_id,
-                    transform: item.transform,
-                    inherited_color: None,
-                },
-                &mut target,
-            )?;
-            finish_viewer_object(target.output, viewer_object_id, triangle_start, object_name)?;
-        }
+                viewer_object_id,
+                color,
+                face_colors,
+                &mut output,
+            )
+        })?;
+        finish_viewer_object(&mut output, viewer_object_id, triangle_start, object_name)?;
     }
-    if target.output.triangles.len() == plate_triangle_count && selected_objects.is_none() {
-        for (path, part) in &parts {
-            for (&object_id, object) in &part.objects {
-                if !object.mesh.triangles.is_empty() {
-                    let viewer_object_id = u32::try_from(target.output.objects.len() + 1)
-                        .map_err(|_| "3MF contains too many objects for the viewer")?;
-                    let triangle_start = target.output.triangles.len();
-                    let object_name = project
-                        .object_names
-                        .get(&object_id)
-                        .cloned()
-                        .or_else(|| object.name.clone());
-                    emit_3mf_object(
-                        &parts,
-                        &project,
-                        ThreeMfObjectInstance {
-                            part_path: path,
-                            object_id,
-                            viewer_object_id,
-                            transform: Transform::identity(),
-                            inherited_color: None,
-                        },
-                        &mut target,
-                    )?;
-                    finish_viewer_object(
-                        target.output,
-                        viewer_object_id,
-                        triangle_start,
-                        object_name,
-                    )?;
-                }
-            }
-        }
+    if output.objects.is_empty() {
+        return Err("Model contains no renderable triangles".into());
     }
-    if target.output.objects.len() > MAX_VIEWER_OBJECTS {
-        target.output.objects.clear();
-        target.output.triangle_object_ids.fill(0);
+    if output.objects.len() > MAX_VIEWER_OBJECTS {
+        output.objects.clear();
+        output.triangle_object_ids.fill(0);
     }
     ensure_mesh(output)
 }
@@ -856,114 +656,6 @@ fn apply_bambu_metadata(
             objects.insert(object_id);
         }
     }
-}
-
-fn parse_3mf_part<R: Read>(source: R) -> Result<ThreeMfPart, String> {
-    let mut reader = Reader::from_reader(BufReader::new(source));
-    reader.config_mut().trim_text(true);
-    let mut part = ThreeMfPart::default();
-    let mut current: Option<(u32, ThreeMfObject)> = None;
-    let mut buffer = Vec::new();
-    loop {
-        match reader.read_event_into(&mut buffer) {
-            Ok(Event::Start(event)) => {
-                let binding = event.name();
-                if xml_local_name(binding.as_ref()) == "object" {
-                    if let Some(id) = xml_attribute(&event, "id").and_then(|id| id.parse().ok()) {
-                        current = Some((
-                            id,
-                            ThreeMfObject {
-                                name: xml_attribute(&event, "name")
-                                    .as_deref()
-                                    .and_then(viewer_object_name),
-                                ..ThreeMfObject::default()
-                            },
-                        ));
-                    }
-                }
-            }
-            Ok(Event::Empty(event)) => {
-                let binding = event.name();
-                match xml_local_name(binding.as_ref()) {
-                    "vertex" => {
-                        if let Some((_, object)) = current.as_mut() {
-                            let point = Vec3::new(
-                                xml_number(&event, "x").unwrap_or_default(),
-                                xml_number(&event, "y").unwrap_or_default(),
-                                xml_number(&event, "z").unwrap_or_default(),
-                            );
-                            if point.finite() {
-                                object.mesh.vertices.push(point);
-                            }
-                        }
-                    }
-                    "triangle" => {
-                        if let Some((_, object)) = current.as_mut() {
-                            if let (Some(v1), Some(v2), Some(v3)) = (
-                                xml_index(&event, "v1"),
-                                xml_index(&event, "v2"),
-                                xml_index(&event, "v3"),
-                            ) {
-                                object.mesh.triangles.push([v1, v2, v3]);
-                                object.triangle_paint.push(
-                                    xml_attribute(&event, "paint_color")
-                                        .or_else(|| xml_attribute(&event, "mmu_segmentation")),
-                                );
-                            }
-                        }
-                    }
-                    "component" => {
-                        if let Some((_, object)) = current.as_mut() {
-                            if let Some(instance) = parse_3mf_instance(&event) {
-                                object.components.push(instance);
-                            }
-                        }
-                    }
-                    "item" => {
-                        if let Some(instance) = parse_3mf_instance(&event) {
-                            part.build.push(instance);
-                        }
-                    }
-                    "object" => {
-                        if let Some(id) = xml_attribute(&event, "id").and_then(|id| id.parse().ok())
-                        {
-                            part.objects.insert(
-                                id,
-                                ThreeMfObject {
-                                    name: xml_attribute(&event, "name")
-                                        .as_deref()
-                                        .and_then(viewer_object_name),
-                                    ..ThreeMfObject::default()
-                                },
-                            );
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            Ok(Event::End(event)) => {
-                let binding = event.name();
-                if xml_local_name(binding.as_ref()) == "object" {
-                    if let Some((id, object)) = current.take() {
-                        part.objects.insert(id, object);
-                    }
-                }
-            }
-            Ok(Event::Eof) => break,
-            Err(error) => return Err(format!("Invalid 3MF XML: {error}")),
-            _ => {}
-        }
-        buffer.clear();
-    }
-    Ok(part)
-}
-
-fn parse_3mf_instance(event: &quick_xml::events::BytesStart<'_>) -> Option<ThreeMfInstance> {
-    Some(ThreeMfInstance {
-        object_id: xml_attribute(event, "objectid")?.parse().ok()?,
-        path: xml_attribute(event, "path").map(|path| normalize_3mf_path(&path)),
-        transform: Transform::parse(xml_attribute(event, "transform")),
-    })
 }
 
 fn emit_build_plates(
@@ -1419,47 +1111,17 @@ fn split_painted_triangle(
     }
 }
 
-struct ThreeMfEmitTarget<'a> {
-    stack: &'a mut HashSet<(String, u32)>,
-    output: &'a mut Mesh,
-    face_colors: bool,
-}
-
-struct ThreeMfObjectInstance<'a> {
-    part_path: &'a str,
-    object_id: u32,
-    viewer_object_id: u32,
+fn emit_3mf_mesh(
+    object: &ThreeMfObject,
     transform: Transform,
-    inherited_color: Option<[u8; 3]>,
-}
-
-fn emit_3mf_object(
-    parts: &HashMap<String, ThreeMfPart>,
     project: &ThreeMfProject,
-    instance: ThreeMfObjectInstance<'_>,
-    target: &mut ThreeMfEmitTarget<'_>,
+    viewer_object_id: u32,
+    default_color: [u8; 3],
+    face_colors: bool,
+    output: &mut Mesh,
 ) -> Result<(), String> {
-    let ThreeMfObjectInstance {
-        part_path,
-        object_id,
-        viewer_object_id,
-        transform,
-        inherited_color,
-    } = instance;
-    let key = (part_path.to_string(), object_id);
-    if !target.stack.insert(key.clone()) {
-        return Err("3MF contains a component cycle".into());
-    }
-    let part = find_3mf_part(parts, part_path)
-        .ok_or_else(|| format!("3MF component part is missing: {part_path}"))?;
-    let object = part
-        .objects
-        .get(&object_id)
-        .ok_or_else(|| format!("3MF object is missing: {object_id}"))?;
-    let color = project.object_color(object_id).or(inherited_color);
-    let default_color = color.unwrap_or([216, 200, 170]);
-    let base = target.output.vertices.len();
-    target.output.vertices.extend(
+    let base = output.vertices.len();
+    output.vertices.extend(
         object
             .mesh
             .vertices
@@ -1467,25 +1129,20 @@ fn emit_3mf_object(
             .copied()
             .map(|point| transform.apply(point)),
     );
-    target.output.vertex_colors.extend(std::iter::repeat_n(
+    output.vertex_colors.extend(std::iter::repeat_n(
         default_color,
         object.mesh.vertices.len(),
     ));
     for (triangle_index, triangle) in object.mesh.triangles.iter().enumerate() {
-        if triangle
-            .iter()
-            .any(|index| *index >= object.mesh.vertices.len())
-        {
-            continue;
+        if output.triangles.len() >= DESKTOP_TRIANGLES {
+            return Err("3MF exceeds the geometry safety limit".into());
         }
-        if !target.face_colors {
-            target.output.triangles.push([
-                base + triangle[0],
-                base + triangle[1],
-                base + triangle[2],
-            ]);
-            target.output.triangle_kinds.push(TRIANGLE_KIND_MODEL);
-            target.output.triangle_object_ids.push(viewer_object_id);
+        if !face_colors {
+            output
+                .triangles
+                .push([base + triangle[0], base + triangle[1], base + triangle[2]]);
+            output.triangle_kinds.push(TRIANGLE_KIND_MODEL);
+            output.triangle_object_ids.push(viewer_object_id);
             continue;
         }
 
@@ -1494,17 +1151,14 @@ fn emit_3mf_object(
             .get(triangle_index)
             .and_then(Option::as_deref);
         if let Some(state) = paint.and_then(decode_paint_leaf_state) {
-            target.output.triangles.push([
-                base + triangle[0],
-                base + triangle[1],
-                base + triangle[2],
-            ]);
-            target
-                .output
+            output
+                .triangles
+                .push([base + triangle[0], base + triangle[1], base + triangle[2]]);
+            output
                 .triangle_colors
                 .push(paint_state_color(project, state, default_color));
-            target.output.triangle_kinds.push(TRIANGLE_KIND_MODEL);
-            target.output.triangle_object_ids.push(viewer_object_id);
+            output.triangle_kinds.push(TRIANGLE_KIND_MODEL);
+            output.triangle_object_ids.push(viewer_object_id);
             continue;
         }
         let painted = paint.and_then(|value| {
@@ -1519,59 +1173,41 @@ fn emit_3mf_object(
         });
         if painted.as_ref().is_some_and(|painted| painted.split) {
             let painted = painted.expect("painted triangle was checked above");
+            if output.triangles.len() + painted.leaves.len() > DESKTOP_TRIANGLES {
+                return Err("3MF exceeds the geometry safety limit".into());
+            }
             for leaf in painted.leaves {
                 let leaf_color = paint_state_color(project, leaf.state, default_color);
-                let leaf_base = target.output.vertices.len();
-                target.output.vertices.extend(
+                let leaf_base = output.vertices.len();
+                output.vertices.extend(
                     leaf.vertices
                         .into_iter()
                         .map(|point| transform.apply(point)),
                 );
-                target
-                    .output
+                output
                     .vertex_colors
                     .extend(std::iter::repeat_n(leaf_color, 3));
-                target
-                    .output
+                output
                     .triangles
                     .push([leaf_base, leaf_base + 1, leaf_base + 2]);
-                target.output.triangle_colors.push(leaf_color);
-                target.output.triangle_kinds.push(TRIANGLE_KIND_MODEL);
-                target.output.triangle_object_ids.push(viewer_object_id);
+                output.triangle_colors.push(leaf_color);
+                output.triangle_kinds.push(TRIANGLE_KIND_MODEL);
+                output.triangle_object_ids.push(viewer_object_id);
             }
         } else {
             let state = painted
                 .and_then(|painted| painted.leaves.first().map(|leaf| leaf.state))
                 .unwrap_or_default();
-            target.output.triangles.push([
-                base + triangle[0],
-                base + triangle[1],
-                base + triangle[2],
-            ]);
-            target
-                .output
+            output
+                .triangles
+                .push([base + triangle[0], base + triangle[1], base + triangle[2]]);
+            output
                 .triangle_colors
                 .push(paint_state_color(project, state, default_color));
-            target.output.triangle_kinds.push(TRIANGLE_KIND_MODEL);
-            target.output.triangle_object_ids.push(viewer_object_id);
+            output.triangle_kinds.push(TRIANGLE_KIND_MODEL);
+            output.triangle_object_ids.push(viewer_object_id);
         }
     }
-    for component in &object.components {
-        let component_path = component.path.as_deref().unwrap_or(part_path);
-        emit_3mf_object(
-            parts,
-            project,
-            ThreeMfObjectInstance {
-                part_path: component_path,
-                object_id: component.object_id,
-                viewer_object_id,
-                transform: transform.then(component.transform),
-                inherited_color: color,
-            },
-            target,
-        )?;
-    }
-    target.stack.remove(&key);
     Ok(())
 }
 
@@ -1583,22 +1219,6 @@ fn paint_state_color(project: &ThreeMfProject, state: usize, default_color: [u8;
         .unwrap_or(default_color)
 }
 
-fn find_3mf_part<'a>(
-    parts: &'a HashMap<String, ThreeMfPart>,
-    path: &str,
-) -> Option<&'a ThreeMfPart> {
-    parts.get(path).or_else(|| {
-        parts
-            .iter()
-            .find(|(candidate, _)| candidate.eq_ignore_ascii_case(path))
-            .map(|(_, part)| part)
-    })
-}
-
-fn normalize_3mf_path(path: &str) -> String {
-    path.trim_start_matches('/').replace('\\', "/")
-}
-
 fn xml_local_name(name: &str) -> &str {
     name.rsplit(':').next().unwrap_or(name)
 }
@@ -1608,25 +1228,6 @@ fn xml_attribute(event: &quick_xml::events::BytesStart<'_>, name: &str) -> Optio
         (xml_local_name(attribute.key.as_ref()) == name)
             .then(|| attribute.value.as_ref().to_string())
     })
-}
-
-fn xml_number(event: &quick_xml::events::BytesStart<'_>, name: &str) -> Option<f32> {
-    xml_attribute(event, name)?.parse().ok()
-}
-
-fn xml_index(event: &quick_xml::events::BytesStart<'_>, name: &str) -> Option<usize> {
-    xml_attribute(event, name)?.parse().ok()
-}
-
-fn viewer_object_name(value: &str) -> Option<String> {
-    let unescaped = quick_xml::escape::unescape(value).ok()?;
-    let name = unescaped
-        .trim()
-        .chars()
-        .filter(|character| !character.is_control())
-        .take(160)
-        .collect::<String>();
-    (!name.is_empty()).then_some(name)
 }
 
 fn prepare_viewer_mesh(mesh: &mut Mesh) -> Result<(), String> {
@@ -1954,9 +1555,8 @@ fn rasterize(mesh: &Mesh) -> Result<Vec<u8>, String> {
         let a = projected[a_index];
         let b = projected[b_index];
         let c = projected[c_index];
-        let normal = mesh.vertices[b_index]
-            .sub(mesh.vertices[a_index])
-            .cross(mesh.vertices[c_index].sub(mesh.vertices[a_index]))
+        let normal = (mesh.vertices[b_index] - mesh.vertices[a_index])
+            .cross(mesh.vertices[c_index] - mesh.vertices[a_index])
             .normalized();
         let diffuse = normal.dot(light).abs();
         let facing = normal.dot(forward).abs();

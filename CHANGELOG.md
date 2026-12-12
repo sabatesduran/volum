@@ -2,6 +2,36 @@
 
 All notable changes to Volum are documented here.
 
+## [0.4.0] - 2026-12-12
+
+### Before upgrading
+
+- Back up the library database, managed originals and photos before the first launch. On a NAS, back up both `/config` and `/library`. Upgrade the host first, then update paired clients. The Companion protocol remains at version 1.
+- Web imports from MakerWorld and Printables have been retired. Existing files stay in the library. The migration archives the source records in the database, converts source filters to tags and keeps saved weights editable as manual estimates. To roll back, restore the pre-upgrade backup with the previous version.
+
+### Added
+
+- On supported Desktop builds, sign in to Tailscale in a browser or use an auth key to give Volum its own private address. The built-in connection is experimental. System Tailscale is still available.
+- Choose Cloudflare Tunnel to advertise a public HTTPS address while listening only on this computer. Configure and run `cloudflared` separately. Custom connections support private networks and other HTTPS proxies.
+- Copy one-time pairing data from a Desktop host to another Desktop, or scan the same code on a phone. Choose a separate code for each device.
+- Browse local Nurb projects and folders in a read-only view on Desktop. Inspect local 3D files on mobile before saving them and open supported previews in Photo Room.
+
+### Improved
+
+- Desktop organizes library, connection, backup and update settings into clearer sections. Remote libraries support online-only access, selected local projects or a complete local copy.
+- Mobile can reopen saved projects offline and reuse cached previews. Desktop and mobile share OBJ and 3MF parsing, with better handling of multipart geometry.
+- The website includes interactive model previews, GitHub stars and updated setup guides.
+
+### Fixed
+
+- Fixed library scanning, paging through results and OBJ triangle counts. Desktop skips redundant work when syncing unchanged files to a mirror.
+- Mobile preserves searches and scroll position when returning from a project. All four demo projects now open, and demo searches, collections and favorites show matching results.
+- Photo capture searches the full library and clears the destination when the search changes. Project details and Photo Room respect separate photo and editing permissions.
+- Mobile controls fit smaller screens. The 3D viewer fits long models in portrait and keeps the selected part clear of its measurements. Android keeps navigation clear of the system bars, and Back closes the current panel before leaving the project.
+- The native clients check the actual DNS answers used for private HTTP connections, including MagicDNS and local names. Mobile verifies the QR address and server protocol before sending a pairing secret.
+- System Tailscale checks for an active connection and an assigned tailnet address. Embedded browser sign-in accepts only the Tailscale login origin.
+- Updated `ws`, DOMPurify, `serde_json` and the 5.x branch of `curve25519-dalek`. The remaining 4.1.3 dependencies use the stable Rust toolchain as recommended by [RustSec](https://rustsec.org/advisories/RUSTSEC-2026-0620.html).
+
 ## [0.3.0] - 2026-11-03
 
 ### Added
@@ -14,7 +44,7 @@ All notable changes to Volum are documented here.
 
 ### Improved
 
-- Project details now support photos, custom fields, bills of materials, assembly steps, notes, cost information, and source attribution across supported clients.
+- Project details now support photos, custom fields, bills of materials, assembly steps, notes, and cost information across supported clients.
 - Desktop, mobile, server, and shared components now live in one validated monorepo with a generated OpenAPI contract and shared design, viewer, photo-room, and utility packages.
 - Release automation now validates versions, changelog-derived notes, installers, mobile builds, container startup, API drift, visual regressions, and bundle budgets.
 
@@ -73,6 +103,7 @@ All notable changes to Volum are documented here.
 - Model cards no longer overlap after a library finishes loading or the grid is resized.
 - Linux filesystem reads no longer trigger continuous rescans or leave the library stuck on “Building previews.”
 
+[0.4.0]: https://github.com/sabatesduran/volum/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/sabatesduran/volum/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/sabatesduran/volum/compare/v0.1.10...v0.2.0
 [0.1.10]: https://github.com/sabatesduran/volum/compare/v0.1.9...v0.1.10

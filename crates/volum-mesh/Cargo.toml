@@ -1,0 +1,13 @@
+[package]
+name = "volum-mesh"
+version = "0.1.0"
+description = "Shared OBJ and 3MF geometry for Volum and Volum Companion"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+percent-encoding = "2"
+quick-xml = "0.42"
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }

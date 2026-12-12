@@ -1,9 +1,10 @@
 {
   "name": "volum-website",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "scripts": {
+    "test": "node --test scripts/*.test.js",
     "dev": "concurrently --kill-others-on-fail --names website,docs --prefix-colors cyan,magenta \"npm:dev:landing\" \"npm:dev:docs:proxy\"",
     "dev:landing": "vite --host localhost --port 5173 --strictPort",
     "dev:docs": "vitepress dev . --open /docs/",
@@ -15,6 +16,7 @@
     "preview:docs": "vitepress preview ."
   },
   "dependencies": {
+    "@fontsource-variable/geist": "5.3.0",
     "lucide": "^0.544.0",
     "posthog-js": "^1.434.7"
   },

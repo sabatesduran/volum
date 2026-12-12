@@ -17,25 +17,18 @@ import { requestCachedBinary } from "../lib/mediaCache";
 import type { Credential } from "../types";
 import type { LocalStlObject } from "../lib/localStl";
 
-const viewerPayloads = new Map<string, Promise<ArrayBuffer>>();
 function viewerPayload(credential: Credential | undefined, assetId: string | undefined, revision: string, plateIndex?: number, offlinePayload?: ArrayBuffer, localPayload?: ArrayBuffer) {
   if (localPayload) return Promise.resolve(localPayload);
   if (offlinePayload && plateIndex == null) return Promise.resolve(offlinePayload);
   if (!credential || !assetId) return Promise.reject(new Error("The local model preview is unavailable."));
-  const key = `${credential.serverId}:${assetId}:${revision}:${plateIndex ?? "all"}`;
-  const cached = viewerPayloads.get(key);
-  if (cached) return cached;
-  const request = requestCachedBinary(
+  return requestCachedBinary(
     credential,
     `/api/v1/assets/${encodeURIComponent(assetId)}/viewer-mesh${plateIndex == null ? "" : `?plateIndex=${plateIndex}`}`,
-  ).catch((error) => {
-    viewerPayloads.delete(key);
-    throw error;
-  });
-  viewerPayloads.set(key, request);
-  while (viewerPayloads.size > 3) viewerPayloads.delete(viewerPayloads.keys().next().value!);
-  return request;
+    revision,
+  );
 }
+
+const defaultCameraPosition = new THREE.Vector3(3.2, 2.35, 4.1);
 
 function Controls({ resetSignal, focusBounds, focusSignal, enabled = true, fitObject, fitToFrame = false }: { resetSignal: number; focusBounds?: THREE.Box3; focusSignal: number; enabled?: boolean; fitObject?: THREE.Object3D; fitToFrame?: boolean }) {
   const { camera, gl, invalidate, size } = useThree();
@@ -62,50 +55,35 @@ function Controls({ resetSignal, focusBounds, focusSignal, enabled = true, fitOb
     return () => { controls.enabled = true; };
   }, [controls, enabled]);
   useEffect(() => {
-    controls.maxDistance = fitToFrame ? 50 : 12;
-  }, [controls, fitToFrame]);
-  useEffect(() => {
     camera.up.set(0, 1, 0);
-    camera.position.set(3.2, 2.35, 4.1);
+    camera.position.copy(defaultCameraPosition);
     controls.target.set(0, 0, 0);
     controls.update();
     invalidate();
   }, [camera, controls, invalidate, resetSignal]);
   useEffect(() => {
-    if (!fitToFrame || !fitObject || !(camera instanceof THREE.PerspectiveCamera)) return;
-    const sphere = visibleObjectSphere(fitObject);
+    if (!fitObject || !(camera instanceof THREE.PerspectiveCamera) || !size.width || !size.height) return;
+    const sphere = focusBounds && !focusBounds.isEmpty()
+      ? focusBounds.getBoundingSphere(new THREE.Sphere())
+      : visibleObjectSphere(fitObject);
     if (!sphere || !Number.isFinite(sphere.radius) || sphere.radius <= 0) return;
     const direction = camera.position.clone().sub(controls.target).normalize();
     if (!direction.lengthSq()) direction.set(0.6, 0.45, 0.7).normalize();
-    const distance = photoRoomCameraFitDistance(
-      sphere.radius,
-      camera.fov,
-      size.width / Math.max(1, size.height),
+    const distance = Math.max(
+      photoRoomCameraFitDistance(sphere.radius, camera.fov, size.width / size.height),
+      fitToFrame || focusBounds ? controls.minDistance * 1.2 : defaultCameraPosition.length(),
     );
+    controls.maxDistance = Math.max(fitToFrame ? 50 : 12, distance * 1.3);
     controls.target.copy(sphere.center);
     camera.position.copy(sphere.center).addScaledVector(direction, distance);
-    camera.near = Math.max(0.01, distance - sphere.radius * 2);
-    camera.far = Math.max(camera.near + 1, distance + sphere.radius * 4);
-    camera.updateProjectionMatrix();
+    if (fitToFrame) {
+      camera.near = Math.max(0.01, distance - sphere.radius * 2);
+      camera.far = Math.max(camera.near + 1, distance + sphere.radius * 4);
+      camera.updateProjectionMatrix();
+    }
     controls.update();
     invalidate();
-  }, [camera, controls, fitObject, fitToFrame, invalidate, resetSignal, size.height, size.width]);
-  useEffect(() => {
-    if (!focusBounds || focusBounds.isEmpty()) return;
-    const center = focusBounds.getCenter(new THREE.Vector3());
-    const radius = focusBounds.getSize(new THREE.Vector3()).length() * 0.5;
-    if (!Number.isFinite(radius) || radius <= 0) return;
-    const direction = camera.position.clone().sub(controls.target).normalize();
-    if (!direction.lengthSq()) direction.set(0.6, 0.45, 0.7).normalize();
-    const verticalFov = camera instanceof THREE.PerspectiveCamera
-      ? THREE.MathUtils.degToRad(camera.fov)
-      : THREE.MathUtils.degToRad(34);
-    const distance = Math.max(radius / Math.sin(verticalFov * 0.5) * 1.18, controls.minDistance * 1.2);
-    controls.target.copy(center);
-    camera.position.copy(center).addScaledVector(direction, Math.min(distance, controls.maxDistance));
-    controls.update();
-    invalidate();
-  }, [camera, controls, focusBounds, focusSignal, invalidate]);
+  }, [camera, controls, fitObject, fitToFrame, focusBounds, focusSignal, invalidate, resetSignal, size.height, size.width]);
   useFrame(() => controls.update());
   return null;
 }
@@ -133,6 +111,7 @@ function RaycasterSettings() {
 function LoadedModel({ credential, assetId, revision, plateIndex, offlinePayload, localPayload, selectedObjectId, isolatedObjectId, hideBuildPlate = false, onObjectSelect, onLoaded, onPayload, onStatus }: { credential?: Credential; assetId?: string; revision: string; plateIndex?: number; offlinePayload?: ArrayBuffer; localPayload?: ArrayBuffer; selectedObjectId?: number; isolatedObjectId?: number; hideBuildPlate?: boolean; onObjectSelect?: (objectId?: number) => void; onLoaded: (object?: THREE.Object3D) => void; onPayload?: (payload?: ArrayBuffer) => void; onStatus: (status: "ready" | "error", message?: string) => void }) {
   const [object, setObject] = useState<THREE.Object3D>();
   const invalidate = useThree((state) => state.invalidate);
+  const selectable = Boolean(onObjectSelect);
   useEffect(() => {
     let active = true;
     let loaded: THREE.Object3D | undefined;
@@ -140,8 +119,8 @@ function LoadedModel({ credential, assetId, revision, plateIndex, offlinePayload
     onLoaded(undefined);
     onPayload?.(undefined);
     void viewerPayload(credential, assetId, revision, plateIndex, offlinePayload, localPayload).then((buffer) => {
-      loaded = normalizeObject(parseViewerMesh(buffer, t), hideBuildPlate, t);
       if (!active) return;
+      loaded = normalizeObject(parseViewerMesh(buffer, t, { buildBoundsTree: selectable }), hideBuildPlate, t);
       setObject(loaded);
       onLoaded(loaded);
       onPayload?.(buffer);
@@ -155,7 +134,7 @@ function LoadedModel({ credential, assetId, revision, plateIndex, offlinePayload
       onPayload?.(undefined);
       if (loaded) disposeViewerObject(loaded);
     };
-  }, [assetId, credential, hideBuildPlate, localPayload, offlinePayload, onLoaded, onPayload, onStatus, plateIndex, revision]);
+  }, [assetId, credential, hideBuildPlate, localPayload, offlinePayload, onLoaded, onPayload, onStatus, plateIndex, revision, selectable]);
   useEffect(() => {
     if (!object) return;
     object.traverse((child) => {
@@ -180,7 +159,7 @@ function LoadedModel({ credential, assetId, revision, plateIndex, offlinePayload
     event.stopPropagation();
     onObjectSelect(objectId || undefined);
   };
-  return object ? <primitive object={object} onClick={selectObject} /> : null;
+  return object ? <primitive object={object} onClick={selectable ? selectObject : undefined} /> : null;
 }
 
 export function MobileModelViewer({ credential, assetId, revision = "local", plateIndex, offlinePayload, localPayload, resetSignal, selectedObjectId, isolatedObjectId, focusObjectId, focusSignal = 0, capture = false, modelOrientation = [0, 0, 0, 1], interactionEnabled = true, fitToFrame = false, hideBuildPlate = false, onObjectSelect, onObjects, onPayload, onStatus }: { credential?: Credential; assetId?: string; revision?: string; plateIndex?: number; offlinePayload?: ArrayBuffer; localPayload?: ArrayBuffer; resetSignal: number; selectedObjectId?: number; isolatedObjectId?: number; focusObjectId?: number; focusSignal?: number; capture?: boolean; modelOrientation?: [number, number, number, number]; interactionEnabled?: boolean; fitToFrame?: boolean; hideBuildPlate?: boolean; onObjectSelect?: (objectId?: number) => void; onObjects?: (objects: ViewerObject[]) => void; onPayload?: (payload?: ArrayBuffer) => void; onStatus: (status: "ready" | "error", message?: string) => void }) {
@@ -204,12 +183,12 @@ export function MobileModelViewer({ credential, assetId, revision = "local", pla
     onObjects?.((loadedObject?.userData.volumObjects as LocalStlObject[] | undefined) ?? []);
   }, [loadedObject, onObjects]);
   return <div className="mobile-model-viewer" onContextMenu={(event) => event.preventDefault()}>
-    <Canvas flat dpr={capture ? 3 : [1, 1.5]} camera={{ position: [3.2, 2.35, 4.1], fov: 34 }} frameloop="demand" gl={{ antialias: true, alpha: true, preserveDrawingBuffer: capture, powerPreference: "high-performance" }} onPointerMissed={() => { if (!isolatedObjectId) onObjectSelect?.(undefined); }}>
+    <Canvas flat dpr={capture ? 1 : [1, 1.5]} resize={capture ? { offsetSize: true, debounce: 0, scroll: false } : undefined} camera={{ position: [3.2, 2.35, 4.1], fov: 34 }} frameloop="demand" gl={{ antialias: true, alpha: true, preserveDrawingBuffer: capture, powerPreference: "high-performance" }} onPointerMissed={() => { if (!isolatedObjectId) onObjectSelect?.(undefined); }}>
       <group quaternion={modelOrientation}><LoadedModel credential={credential} assetId={assetId} revision={revision} plateIndex={plateIndex} offlinePayload={offlinePayload} localPayload={localPayload} selectedObjectId={selectedObjectId} isolatedObjectId={isolatedObjectId} hideBuildPlate={hideBuildPlate} onObjectSelect={onObjectSelect} onLoaded={setLoadedObject} onPayload={onPayload} onStatus={handleStatus} /></group>
       <Controls resetSignal={resetSignal} focusBounds={focusBounds} focusSignal={focusSignal} enabled={interactionEnabled} fitObject={loadedObject} fitToFrame={fitToFrame} />
       <RaycasterSettings />
     </Canvas>
-    {status === "loading" && <div className="viewer-state" role="status"><LoaderCircle className="spin" /><span>{t("Preparing 3D model…")}</span></div>}
-    {status === "error" && <div className="viewer-state viewer-state--error" role="alert"><CircleAlert /><span>{t(message || "This model could not be displayed.")}</span></div>}
+    {!capture && status === "loading" && <div className="viewer-state" role="status"><LoaderCircle className="spin" /><span>{t("Preparing 3D model…")}</span></div>}
+    {!capture && status === "error" && <div className="viewer-state viewer-state--error" role="alert"><CircleAlert /><span>{t(message || "This model could not be displayed.")}</span></div>}
   </div>;
 }

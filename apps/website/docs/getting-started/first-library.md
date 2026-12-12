@@ -29,7 +29,7 @@ Use a managed library when Volum should safely own the project layout and suppor
 
 Do not independently rearrange files inside a managed library while Volum is running.
 
-After onboarding, add another linked folder from **Settings → Library → Add linked folder**. If no managed library is configured yet, the same page offers a **Choose…** action for the managed Volum library.
+After onboarding, add another linked folder from **Settings → Library → Linked folders → Add folder**. If no managed library is configured yet, the same page offers a **Choose…** action for the managed Volum library.
 
 ## During the first scan
 
@@ -37,10 +37,20 @@ Projects appear progressively. Metadata and thumbnails can continue in the backg
 
 You can pause or resume indexing from the Desktop interface. Missing removable or mounted folders retain their metadata and can be reconnected later.
 
+## Make room for more projects
+
+Click the arrow beside the Volum logo to collapse the sidebar to icons. Click it again to bring back the labels. Volum remembers your choice on this device. Narrow windows switch to icons automatically.
+
+## Inspect a project
+
+Open a project to see its dimensions and available print settings. Expand a section in the side panel to check costs, manage files, organize the project, or add notes. Use **Hide project details** at the top right to give the model the full window.
+
+The viewer shows the print bed by default. Click the grid beside the camera views to hide it or bring it back. For a 3MF with several plates, use the selector beside the grid to switch plates or choose **All plates**. Switching plates keeps your bed visibility setting.
+
 ## Protect the library
 
 - Back up original model folders using your normal filesystem or NAS backup.
-- Use Volum backups for the database, preferences, attribution, and user-owned media.
+- Use Volum backups for the database, preferences, and user-owned media.
 - Never synchronize a live `volum.sqlite3`, `-wal`, or `-shm` file.
 - For a managed server library, back up the database and managed files together.
 

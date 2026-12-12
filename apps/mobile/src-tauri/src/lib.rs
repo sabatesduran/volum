@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     io::{Read, Seek, SeekFrom, Write},
-    net::IpAddr,
     path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -27,6 +26,7 @@ use tauri::{ipc::Channel, Manager};
 use tauri_plugin_fs::{FilePath, FsExt, OpenOptions};
 use tokio::sync::{watch, Mutex};
 use tokio_util::io::ReaderStream;
+use volum_transport::validated_url;
 
 const MAX_JSON_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_MEDIA_RESPONSE_BYTES: usize = 30 * 1024 * 1024;
@@ -49,8 +49,8 @@ const VAULT_KEYRING_USER: &str = "stronghold-password";
 
 #[derive(Clone)]
 struct MobileState {
-    client: reqwest::Client,
-    upload_client: reqwest::Client,
+    client: volum_transport::Client,
+    upload_client: volum_transport::Client,
     uploads: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
     opened_stls: Arc<StdMutex<OpenedStlState>>,
     next_local_file_id: Arc<AtomicU64>,
@@ -156,7 +156,7 @@ async fn companion_json_request(
     request: CompanionRequest,
     state: tauri::State<'_, MobileState>,
 ) -> Result<CompanionResponse, String> {
-    let url = validated_url(&request.base_url, &request.path).await?;
+    let url = validated_url(&request.base_url, &request.path)?;
     let method = request
         .method
         .as_deref()
@@ -166,11 +166,11 @@ async fn companion_json_request(
             "GET"
         });
     let mut builder = match method {
-        "GET" => state.client.get(url),
-        "POST" => state.client.post(url),
-        "PUT" => state.client.put(url),
-        "PATCH" => state.client.patch(url),
-        "DELETE" => state.client.delete(url),
+        "GET" => state.client.request(reqwest::Method::GET, url)?,
+        "POST" => state.client.request(reqwest::Method::POST, url)?,
+        "PUT" => state.client.request(reqwest::Method::PUT, url)?,
+        "PATCH" => state.client.request(reqwest::Method::PATCH, url)?,
+        "DELETE" => state.client.request(reqwest::Method::DELETE, url)?,
         _ => return Err("The mobile request method is invalid".into()),
     };
     if method == "GET" && request.body.is_some() {
@@ -222,8 +222,8 @@ async fn companion_media_request(
     if request.body.is_some() {
         return Err("Media requests must be read-only".into());
     }
-    let url = validated_url(&request.base_url, &request.path).await?;
-    let mut builder = state.client.get(url);
+    let url = validated_url(&request.base_url, &request.path)?;
+    let mut builder = state.client.request(reqwest::Method::GET, url)?;
     if let Some(token) = request.token.as_deref() {
         builder = builder.bearer_auth(token);
     }
@@ -672,7 +672,7 @@ async fn companion_upload_file(
     if request.project_id.is_some() == request.project_name.is_some() {
         return Err("Choose an existing project or enter a name for a new project".into());
     }
-    let mut url = validated_url(&request.base_url, "/api/v1/uploads").await?;
+    let mut url = validated_url(&request.base_url, "/api/v1/uploads")?;
     {
         let mut query = url.query_pairs_mut();
         query.append_pair("filename", &filename);
@@ -720,7 +720,7 @@ async fn companion_upload_photo(
     if request.caption.chars().count() > 500 || request.if_unmodified_since.is_empty() {
         return Err("Refresh the project and enter a shorter photo caption".into());
     }
-    let mut url = validated_url(&request.base_url, "/").await?;
+    let mut url = validated_url(&request.base_url, "/")?;
     url.path_segments_mut()
         .map_err(|_| "The project photo upload path is invalid".to_string())?
         .clear()
@@ -798,7 +798,7 @@ async fn upload_open_file(
     url: reqwest::Url,
     token: &str,
     progress: Channel<UploadProgress>,
-    client: &reqwest::Client,
+    client: &volum_transport::Client,
     cancellation: watch::Receiver<bool>,
 ) -> Result<UploadResult, String> {
     let value = upload_open_file_json(
@@ -824,7 +824,7 @@ async fn upload_open_file_json(
     url: reqwest::Url,
     token: &str,
     progress: Channel<UploadProgress>,
-    client: &reqwest::Client,
+    client: &volum_transport::Client,
     constraints: UploadConstraints<'_>,
     mut cancellation: watch::Receiver<bool>,
 ) -> Result<serde_json::Value, String> {
@@ -864,7 +864,7 @@ async fn upload_open_file_json(
         total_bytes: byte_size,
     });
     let request = client
-        .post(url)
+        .request(reqwest::Method::POST, url)?
         .bearer_auth(token)
         .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
         .header(reqwest::header::CONTENT_LENGTH, byte_size)
@@ -1357,89 +1357,6 @@ fn android_jni_error(
     )
 }
 
-async fn validated_url(base_url: &str, path: &str) -> Result<reqwest::Url, String> {
-    let base = reqwest::Url::parse(base_url).map_err(|_| "The server address is invalid")?;
-    if !matches!(base.scheme(), "http" | "https")
-        || !base.username().is_empty()
-        || base.password().is_some()
-        || base.query().is_some()
-        || base.fragment().is_some()
-        || base.path() != "/"
-    {
-        return Err("The server address is invalid".into());
-    }
-    let host = base
-        .host_str()
-        .unwrap_or_default()
-        .trim_start_matches('[')
-        .trim_end_matches(']');
-    let is_private = match host.parse::<IpAddr>() {
-        Ok(IpAddr::V4(ip)) => {
-            let octets = ip.octets();
-            ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                || (octets[0] == 100 && (64..=127).contains(&octets[1]))
-        }
-        Ok(IpAddr::V6(ip)) => {
-            let segments = ip.segments();
-            ip.is_loopback()
-                || ip.is_unique_local()
-                || ip.is_unicast_link_local()
-                || (segments[0] == 0xfd7a && segments[1] == 0x115c && segments[2] == 0xa1e0)
-        }
-        Err(_)
-            if host.eq_ignore_ascii_case("localhost")
-                || host.ends_with(".local")
-                || host.ends_with(".ts.net") =>
-        {
-            true
-        }
-        Err(_) if base.scheme() == "https" => false,
-        Err(_) => {
-            let port = base.port_or_known_default().unwrap_or(43821);
-            let addresses = tokio::net::lookup_host((host, port))
-                .await
-                .map_err(|_| "The private server address could not be resolved".to_string())?
-                .collect::<Vec<_>>();
-            !addresses.is_empty()
-                && addresses
-                    .iter()
-                    .all(|address| is_private_transport_ip(address.ip()))
-        }
-    };
-    if base.scheme() == "http" && !is_private {
-        return Err(
-            "Plain HTTP is allowed only on a private network or VPN. Use HTTPS for other servers."
-                .into(),
-        );
-    }
-    if !path.starts_with('/') || path.starts_with("//") || path.contains(['\\', '\r', '\n']) {
-        return Err("The companion request path is invalid".into());
-    }
-    base.join(path)
-        .map_err(|_| "The companion request path is invalid".into())
-}
-
-fn is_private_transport_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let octets = ip.octets();
-            ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                || (octets[0] == 100 && (64..=127).contains(&octets[1]))
-        }
-        IpAddr::V6(ip) => {
-            let segments = ip.segments();
-            ip.is_loopback()
-                || ip.is_unique_local()
-                || ip.is_unicast_link_local()
-                || (segments[0] == 0xfd7a && segments[1] == 0x115c && segments[2] == 0xa1e0)
-        }
-    }
-}
-
 fn friendly_network_error(error: &reqwest::Error) -> String {
     if error.is_timeout() {
         "Volum Desktop did not respond. Check that it is open and Companion Access is on.".into()
@@ -1492,22 +1409,15 @@ fn cleanup_local_models(app: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let client = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(3))
-        .timeout(std::time::Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
+    use std::time::Duration;
+    let client = volum_transport::Client::new(Duration::from_secs(3), Duration::from_secs(30))
         .expect("could not initialize companion networking");
-    let upload_client = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(8))
-        .timeout(std::time::Duration::from_secs(15 * 60))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .expect("could not initialize companion uploads");
+    let upload_client =
+        volum_transport::Client::new(Duration::from_secs(8), Duration::from_secs(15 * 60))
+            .expect("could not initialize companion uploads");
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .manage(MobileState {
             client,
@@ -1585,61 +1495,34 @@ pub fn run() {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn allows_cgnat_tailnet_addresses() {
-        assert!(validated_url("http://100.64.0.1:43821", "/api/v1/status")
-            .await
-            .is_ok());
+    #[test]
+    fn allows_cgnat_tailnet_addresses() {
+        assert!(validated_url("http://100.64.0.1:43821", "/api/v1/status").is_ok());
     }
 
-    #[tokio::test]
-    async fn allows_private_http_and_any_trusted_https_origin() {
-        assert!(validated_url("http://192.168.1.2:43821", "/api/v1/status")
-            .await
-            .is_ok());
-        assert!(validated_url("http://10.8.0.2:43821", "/api/v1/status")
-            .await
-            .is_ok());
-        assert!(validated_url("https://example.com", "/api/v1/status")
-            .await
-            .is_ok());
-        assert!(validated_url("http://203.0.113.8:43821", "/api/v1/status")
-            .await
-            .is_err());
+    #[test]
+    fn allows_private_http_and_any_trusted_https_origin() {
+        assert!(validated_url("http://192.168.1.2:43821", "/api/v1/status").is_ok());
+        assert!(validated_url("http://10.8.0.2:43821", "/api/v1/status").is_ok());
+        assert!(validated_url("https://example.com", "/api/v1/status").is_ok());
+        assert!(validated_url("http://203.0.113.8:43821", "/api/v1/status").is_err());
     }
 
-    #[tokio::test]
-    async fn allows_tailnet_ipv6_and_magic_dns() {
-        assert!(
-            validated_url("http://[fd7a:115c:a1e0::1]:43821", "/api/v1/status")
-                .await
-                .is_ok()
-        );
+    #[test]
+    fn allows_tailnet_ipv6_and_magic_dns() {
+        assert!(validated_url("http://[fd7a:115c:a1e0::1]:43821", "/api/v1/status").is_ok());
         assert!(validated_url(
             "http://volum-desktop.example.ts.net:43821",
             "/api/v1/status"
         )
-        .await
         .is_ok());
     }
 
-    #[tokio::test]
-    async fn rejects_credentials_and_authority_replacement() {
-        assert!(
-            validated_url("http://user:password@100.64.0.1:43821", "/api/v1/status")
-                .await
-                .is_err()
-        );
-        assert!(
-            validated_url("http://100.64.0.1:43821", "//example.com/status")
-                .await
-                .is_err()
-        );
-        assert!(
-            validated_url("http://100.64.0.1:43821", "/\\example.com/status")
-                .await
-                .is_err()
-        );
+    #[test]
+    fn rejects_credentials_and_authority_replacement() {
+        assert!(validated_url("http://user:password@100.64.0.1:43821", "/api/v1/status").is_err());
+        assert!(validated_url("http://100.64.0.1:43821", "//example.com/status").is_err());
+        assert!(validated_url("http://100.64.0.1:43821", "/\\example.com/status").is_err());
     }
 
     #[test]

@@ -1,7 +1,6 @@
 use crate::timestamps;
 use crate::{
     domain::*, events::EventEmitter, indexing, parsers, previews, project_docs, state::AppState,
-    web_sources,
 };
 use serde_json::json;
 use sqlx::Row;
@@ -136,6 +135,9 @@ pub async fn remove_library_root(
     }
     if let Ok(mut watchers) = state.watchers.lock() {
         watchers.remove(&root_id);
+    }
+    if let Some(index) = &state.nurb_folders {
+        index.write().await.remove(&root_id);
     }
     Ok(())
 }
@@ -514,7 +516,6 @@ pub(crate) async fn get_model_impl(
         .map_err(db_error)?;
     let tags = tag_rows.into_iter().map(tag_from_row).collect();
     let estimate = get_estimate(&model_id, state).await?;
-    let web_source = web_sources::source_for_model(&model_id, state).await?;
     Ok(ModelDetail {
         summary,
         notes,
@@ -525,7 +526,6 @@ pub(crate) async fn get_model_impl(
         collection_ids,
         tags,
         estimate,
-        web_source,
     })
 }
 
@@ -1491,13 +1491,6 @@ pub(crate) async fn merge_projects_impl(
             .bind(keeper_id).bind(source_id).execute(&mut *transaction).await.map_err(db_error)?;
         sqlx::query("INSERT OR IGNORE INTO collection_items (collection_id, model_id, position, added_at) SELECT collection_id, ?, position, added_at FROM collection_items WHERE model_id = ?")
             .bind(keeper_id).bind(source_id).execute(&mut *transaction).await.map_err(db_error)?;
-        sqlx::query("UPDATE web_sources SET model_id = ?, updated_at = ? WHERE model_id = ?")
-            .bind(keeper_id)
-            .bind(&timestamp)
-            .bind(source_id)
-            .execute(&mut *transaction)
-            .await
-            .map_err(db_error)?;
         sqlx::query("UPDATE cost_estimates SET model_id = ?, updated_at = ? WHERE model_id = ?")
             .bind(keeper_id)
             .bind(&timestamp)
@@ -1679,6 +1672,9 @@ pub(crate) async fn save_cost_estimate_impl(
     input: CostEstimateInput,
     state: &AppState,
 ) -> CommandResult<()> {
+    if !valid_estimate_source(&input.source) {
+        return Err("Unknown estimate source".into());
+    }
     if input.plastic_g < 0.0 || input.quantity < 1 {
         return Err("Plastic usage and quantity must be positive".into());
     }
@@ -1978,14 +1974,15 @@ pub async fn cancel_thumbnail_request(asset_id: String, state: &AppState) -> Com
 
 pub async fn get_preferences(state: &AppState) -> CommandResult<HashMap<String, String>> {
     let rows = sqlx::query("SELECT key, value_json FROM user_overrides WHERE entity_type = 'app' AND entity_id = 'global'").fetch_all(&state.pool).await.map_err(db_error)?;
-    Ok(rows
+    let preferences: HashMap<String, String> = rows
         .into_iter()
         .filter_map(|row| {
             serde_json::from_str::<String>(&row.get::<String, _>("value_json"))
                 .ok()
                 .map(|value| (row.get::<String, _>("key"), value))
         })
-        .collect())
+        .collect();
+    Ok(preferences)
 }
 
 #[derive(Clone, serde::Deserialize)]
@@ -2034,7 +2031,6 @@ pub async fn save_preference(key: String, value: String, state: &AppState) -> Co
         "slicer_path",
         "slicer_name",
         "slicer_config",
-        "web_import_folder",
         "ui_theme",
         "ui_language",
         "ui_density",
@@ -2049,28 +2045,6 @@ pub async fn save_preference(key: String, value: String, state: &AppState) -> Co
     if key == "slicer_path" && !value.is_empty() && !Path::new(&value).exists() {
         return Err("The selected application is unavailable".into());
     }
-    let value = if key == "web_import_folder" && !value.is_empty() {
-        let folder = std::fs::canonicalize(&value)
-            .map_err(|_| "The selected import folder is unavailable".to_string())?;
-        if !folder.is_dir() {
-            return Err("Choose a folder for web imports".into());
-        }
-        let roots: Vec<String> = sqlx::query_scalar(
-            "SELECT path FROM library_roots WHERE status != 'removed' ORDER BY created_at",
-        )
-        .fetch_all(&state.pool)
-        .await
-        .map_err(db_error)?;
-        let inside_library = roots
-            .iter()
-            .any(|root| std::fs::canonicalize(root).is_ok_and(|root| folder.starts_with(root)));
-        if !inside_library {
-            return Err("Choose a folder inside one of your Volum libraries".into());
-        }
-        folder.to_string_lossy().into_owned()
-    } else {
-        value
-    };
     sqlx::query("INSERT INTO user_overrides (id, entity_type, entity_id, key, value_json, updated_at) VALUES (?, 'app', 'global', ?, ?, ?) ON CONFLICT(entity_type, entity_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at")
         .bind(Uuid::new_v4().to_string()).bind(key).bind(serde_json::to_string(&value).map_err(|error| error.to_string())?).bind(now()).execute(&state.pool).await.map_err(db_error)?;
     Ok(())
@@ -2114,9 +2088,8 @@ pub async fn export_metadata(path: String, state: &AppState) -> CommandResult<()
     }
     let collections = list_collections(state).await?;
     let materials = list_materials(state).await?;
-    let web_sources = web_sources::list_web_sources(state).await?;
     let notes = sqlx::query("SELECT id, notes, favorite FROM models WHERE notes != '' OR favorite = 1").fetch_all(&state.pool).await.map_err(db_error)?.into_iter().map(|row| json!({ "modelId": row.get::<String, _>("id"), "notes": row.get::<String, _>("notes"), "favorite": row.get::<i64, _>("favorite") != 0 })).collect::<Vec<_>>();
-    let document = json!({ "format": "volum-metadata", "version": 2, "exportedAt": now(), "collections": collections, "materials": materials, "webSources": web_sources, "modelOverrides": notes });
+    let document = json!({ "format": "volum-metadata", "version": 2, "exportedAt": now(), "collections": collections, "materials": materials, "modelOverrides": notes });
     let temporary = destination.with_extension("json.tmp");
     std::fs::write(
         &temporary,
@@ -2184,7 +2157,7 @@ pub(crate) async fn read_cached_thumbnail(
     asset_id: &str,
     pool: &sqlx::SqlitePool,
 ) -> CommandResult<Option<Vec<u8>>> {
-    let row = sqlx::query("SELECT t.id, t.cache_path, t.fingerprint, a.partial_fingerprint, a.modified_at FROM thumbnails t JOIN assets a ON a.id = t.asset_id WHERE t.asset_id = ? AND t.renderer_version = 'cpu-4' AND t.width = 480 AND t.height = 360 ORDER BY t.created_at DESC LIMIT 1")
+    let row = sqlx::query("SELECT t.id, t.cache_path, t.fingerprint, a.partial_fingerprint, a.modified_at, a.extension FROM thumbnails t JOIN assets a ON a.id = t.asset_id WHERE t.asset_id = ? AND t.renderer_version = 'cpu-4' AND t.width = 480 AND t.height = 360 ORDER BY t.created_at DESC LIMIT 1")
         .bind(asset_id)
         .fetch_optional(pool)
         .await
@@ -2196,6 +2169,7 @@ pub(crate) async fn read_cached_thumbnail(
         &row.get::<Option<String>, _>("partial_fingerprint")
             .unwrap_or_default(),
         &row.get::<String, _>("modified_at"),
+        &row.get::<String, _>("extension"),
     );
     if row.get::<String, _>("fingerprint") != current {
         return Ok(None);
@@ -2260,23 +2234,27 @@ async fn current_thumbnail_revision(
     asset_id: &str,
     pool: &sqlx::SqlitePool,
 ) -> CommandResult<String> {
-    let row = sqlx::query("SELECT partial_fingerprint, modified_at FROM assets WHERE id = ?")
-        .bind(asset_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(db_error)?
-        .ok_or_else(|| "Asset fingerprint is unavailable".to_string())?;
+    let row =
+        sqlx::query("SELECT partial_fingerprint, modified_at, extension FROM assets WHERE id = ?")
+            .bind(asset_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_error)?
+            .ok_or_else(|| "Asset fingerprint is unavailable".to_string())?;
     Ok(cache_revision(
         &row.get::<Option<String>, _>("partial_fingerprint")
             .unwrap_or_default(),
         &row.get::<String, _>("modified_at"),
+        &row.get::<String, _>("extension"),
     ))
 }
 
-fn cache_revision(partial_fingerprint: &str, modified_at: &str) -> String {
-    blake3::hash(format!("{partial_fingerprint}|{modified_at}").as_bytes())
-        .to_hex()
-        .to_string()
+fn cache_revision(partial_fingerprint: &str, modified_at: &str, extension: &str) -> String {
+    let mut revision = format!("{partial_fingerprint}|{modified_at}");
+    if matches!(extension, "obj" | "3mf") {
+        revision.push_str(crate::geometry::ALGORITHM_VERSION);
+    }
+    blake3::hash(revision.as_bytes()).to_hex().to_string()
 }
 
 async fn persist_thumbnail(
@@ -2547,14 +2525,6 @@ fn model_query_sql(query: &ModelQuery) -> CommandResult<String> {
         }
         conditions.push(format!("EXISTS (SELECT 1 FROM model_assets qma JOIN assets qa ON qa.id = qma.asset_id WHERE qma.model_id = m.id AND qa.parse_status = {})", sql_string(status)));
     }
-    if let Some(expected) = query.has_web_source {
-        let exists = "EXISTS (SELECT 1 FROM web_sources qw WHERE qw.model_id = m.id)";
-        conditions.push(if expected {
-            exists.into()
-        } else {
-            format!("NOT ({exists})")
-        });
-    }
     if let Some(minimum) = query.min_asset_count {
         if minimum < 0 {
             return Err("Minimum file count cannot be negative".into());
@@ -2741,7 +2711,6 @@ fn smart_rule_sql(rule: &SmartCollectionRule) -> CommandResult<String> {
                 }
             }
             "favorite" => boolean_condition("m.favorite = 1", &item.value, &item.operator)?,
-            "webSource" => boolean_condition("EXISTS (SELECT 1 FROM web_sources rw WHERE rw.model_id = m.id)", &item.value, &item.operator)?,
             "parseStatus" => match item.operator.as_str() {
                 "is" => format!("EXISTS (SELECT 1 FROM model_assets rma JOIN assets ra ON ra.id = rma.asset_id WHERE rma.model_id = m.id AND ra.parse_status = {quoted})"),
                 "isNot" => format!("NOT EXISTS (SELECT 1 FROM model_assets rma JOIN assets ra ON ra.id = rma.asset_id WHERE rma.model_id = m.id AND ra.parse_status = {quoted})"),
@@ -3264,8 +3233,8 @@ mod tests {
     #[test]
     fn thumbnail_revision_changes_with_source_timestamp() {
         assert_ne!(
-            cache_revision("same-content-sample", "2026-09-20T10:00:00Z"),
-            cache_revision("same-content-sample", "2026-09-20T10:00:01Z")
+            cache_revision("same-content-sample", "2026-09-20T10:00:00Z", "stl"),
+            cache_revision("same-content-sample", "2026-09-20T10:00:01Z", "stl")
         );
     }
 
@@ -3358,7 +3327,6 @@ mod tests {
         let sql = model_query_sql(&ModelQuery {
             library_id: Some("library-id".into()),
             parse_status: Some("ready".into()),
-            has_web_source: Some(true),
             min_asset_count: Some(2),
             duplicate_kind: Some("geometry".into()),
             ..Default::default()

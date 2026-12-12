@@ -1,17 +1,30 @@
-import { defineConfig } from "vite";
+import { defineConfig, type PreviewServer, type ViteDevServer } from "vite";
+import { publishedRelease, releaseHtml } from "./scripts/published-release.js";
+import stars, { starCount } from "./api/stars.js";
 import { readFileSync } from "node:fs";
 import { fileURLToPath, URL } from "node:url";
 
 const packageMetadata = JSON.parse(readFileSync(fileURLToPath(new URL("./package.json", import.meta.url)), "utf8"));
 
+function serveStars(server: ViteDevServer | PreviewServer) {
+  server.middlewares.use("/api/stars", stars);
+}
+
 export default defineConfig({
   root: fileURLToPath(new URL(".", import.meta.url)),
   base: "./",
   plugins: [{
-    name: "volum-version",
+    name: "volum-metadata",
+    configureServer: serveStars,
+    configurePreviewServer: serveStars,
     transformIndexHtml: {
       order: "pre",
-      handler: (html) => html.replaceAll("__VOLUM_VERSION__", packageMetadata.version)
+      async handler(html, context) {
+        if (context.server) return releaseHtml(html, null, packageMetadata.version).replaceAll("__GITHUB_STARS__", "");
+        const [snapshot, release] = await Promise.all([starCount(), publishedRelease()]);
+        return releaseHtml(html, release, packageMetadata.version)
+          .replaceAll("__GITHUB_STARS__", String(snapshot ?? ""));
+      }
     }
   }],
   server: {

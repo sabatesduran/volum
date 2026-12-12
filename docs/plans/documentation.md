@@ -36,7 +36,6 @@ The unchecked items below are real publication or manual-verification work, not 
 - [ ] 3MF plates and profiles, STEP metadata, and interactive viewer controls.
 - [ ] Photos, custom fields, BOMs, assembly steps, materials, and estimates.
 - [ ] Duplicate review, confidence levels, keeper selection, and Trash-safe cleanup.
-- [ ] Web imports from MakerWorld and Printables.
 - [ ] Project package export and import.
 - [ ] Desktop backup destinations, schedules, retention, validation, and restore.
 - [ ] Slicer discovery, custom slicers, opening, and revealing files.

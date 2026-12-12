@@ -1,16 +1,21 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Check, ChevronDown, CloudCheck, CloudDownload, FolderPlus, Grid2X2, HardDrive, LoaderCircle, Pencil, Plus, Rows3, ScanSearch, Sparkles, Trash2, TriangleAlert } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { ArrowRight, Check, ChevronDown, CloudCheck, CloudDownload, FolderPlus, Grid2X2, HardDrive, LoaderCircle, Pencil, Plus, Rows3, ScanSearch, SlidersHorizontal, Sparkles, Trash2, TriangleAlert } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useAppStore } from "../../app/store";
 import { ModelGrid } from "../../components/ModelGrid";
 import { DuplicateStacks } from "../../components/DuplicateStacks";
+import { usePopover } from "../../components/usePopover";
 import { SelectionBar } from "../../components/SelectionBar";
-import { api, backendMode, isTauri } from "../../lib/tauri/api";
+import { api, backendMode, currentBackendConnection, isTauri } from "../../lib/tauri/api";
 import type { Density, LibraryRoot, ModelQuery, ModelSort } from "../../types";
 import { plural, t } from "../../lib/i18n";
 import { useShallow } from "zustand/react/shallow";
+import { libraryItems, NURB_TAG } from "../nurb/library";
+import { useNurb } from "../nurb/NurbProvider";
 import { useRemoteMirror } from "../mirror/useRemoteMirror";
+
+const FilterPanel = lazy(() => import("../../components/FilterPanel").then((module) => ({ default: module.FilterPanel })));
 
 const sortOptions: Array<[ModelSort, string]> = [
   ["modified", "Recently modified"],
@@ -32,18 +37,31 @@ function useDebouncedValue<T>(value: T, delay: number) {
   return debounced;
 }
 
+function FilterControl({ count }: { count: number }) {
+  const { open, setOpen, close, rootRef, triggerRef } = usePopover(".date-picker-popover");
+  const label = count ? `${t("Filter")} · ${count}` : t("Filter");
+  return (
+    <div ref={rootRef}>
+      <button
+        ref={triggerRef}
+        className={`filter-button ${count ? "is-active" : ""}`}
+        aria-expanded={open}
+        aria-label={label}
+        title={label}
+        onClick={() => setOpen(!open)}
+      >
+        <SlidersHorizontal size={14} />
+        <span>{t("Filter")}</span>
+        {count > 0 && <strong>{count}</strong>}
+      </button>
+      {open && <Suspense fallback={null}><FilterPanel onClose={close} /></Suspense>}
+    </div>
+  );
+}
+
 function SortControl({ value, onChange }: { value: ModelSort; onChange: (value: ModelSort) => void }) {
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const closeOutside = (event: MouseEvent) => { if (!rootRef.current?.contains(event.target as Node)) setOpen(false); };
-    const closeEscape = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
-    document.addEventListener("mousedown", closeOutside);
-    window.addEventListener("keydown", closeEscape);
-    return () => { document.removeEventListener("mousedown", closeOutside); window.removeEventListener("keydown", closeEscape); };
-  }, [open]);
-  return <div className={`sort-control ${open ? "is-open" : ""}`} ref={rootRef}><button className="sort-button" onClick={() => setOpen((current) => !current)} aria-haspopup="menu" aria-expanded={open}>{sortLabel(value)}<ChevronDown size={14} /></button>{open && <div className="sort-menu" role="menu">{sortOptions.map(([sort, label]) => <button key={sort} role="menuitemradio" aria-checked={value === sort} onClick={() => { onChange(sort); setOpen(false); }}><span>{t(label)}</span>{value === sort && <Check size={14} />}</button>)}</div>}</div>;
+  const { open, setOpen, close, rootRef, triggerRef } = usePopover();
+  return <div className={`sort-control ${open ? "is-open" : ""}`} ref={rootRef}><button ref={triggerRef} className="sort-button" onClick={() => setOpen(!open)} aria-haspopup="menu" aria-expanded={open}>{sortLabel(value)}<ChevronDown size={14} /></button>{open && <div className="sort-menu" role="menu">{sortOptions.map(([sort, label]) => <button key={sort} role="menuitemradio" aria-checked={value === sort} onClick={() => { onChange(sort); close(); }}><span>{t(label)}</span>{value === sort && <Check size={14} />}</button>)}</div>}</div>;
 }
 
 function DensityControl() {
@@ -68,7 +86,11 @@ export function LibraryView({ onNewCollection, onNewProject, roots }: { onNewCol
   const [folderError, setFolderError] = useState("");
   const remote = backendMode() === "remote";
   const mirror = useRemoteMirror();
+  const librarySource = remote ? currentBackendConnection()?.serverName ?? t("Remote library") : t("Local 3D project library");
   const { search, view, selectedFolderId, selectedCollectionId, selectedSavedSearchId, selectView, selectFolder, selectCollection, formatFilter, availabilityFilter, tagFilter, dateField, dateFrom, dateTo, modelSort, setModelSort } = useAppStore(useShallow((state) => ({ search: state.search, view: state.view, selectedFolderId: state.selectedFolderId, selectedCollectionId: state.selectedCollectionId, selectedSavedSearchId: state.selectedSavedSearchId, selectView: state.selectView, selectFolder: state.selectFolder, selectCollection: state.selectCollection, formatFilter: state.formatFilter, availabilityFilter: state.availabilityFilter, tagFilter: state.tagFilter, dateField: state.dateField, dateFrom: state.dateFrom, dateTo: state.dateTo, modelSort: state.modelSort, setModelSort: state.setModelSort })));
+  const nurb = useNurb();
+  const onLibrary = view === "library" || view === "saved";
+  const nurbOnly = onLibrary && tagFilter === NURB_TAG;
   const debouncedSearch = useDebouncedValue(search, 90);
   const { data: folders = [] } = useQuery({ queryKey: ["folders"], queryFn: () => api.folders() });
   const { data: collections = [] } = useQuery({ queryKey: ["collections"], queryFn: api.collections });
@@ -81,7 +103,9 @@ export function LibraryView({ onNewCollection, onNewProject, roots }: { onNewCol
     const grouped = new Map<string, typeof folders>();
     for (const folder of folders) {
       const parent = folder.parentId ?? "";
-      grouped.set(parent, [...(grouped.get(parent) ?? []), folder]);
+      const children = grouped.get(parent);
+      if (children) children.push(folder);
+      else grouped.set(parent, [folder]);
     }
     return grouped;
   }, [folders]);
@@ -89,7 +113,7 @@ export function LibraryView({ onNewCollection, onNewProject, roots }: { onNewCol
     const hasChildren = foldersByParent.has(folder.id);
     return <div className="tree-branch" key={folder.id}><button className={`tree-item ${depth > 0 ? "tree-item--child" : ""} ${selectedFolderId === folder.id ? "is-active" : ""}`} style={{ paddingLeft: 9 + depth * 16 }} onClick={() => selectFolder(folder.id)}>{hasChildren ? <ChevronDown size={14} /> : <span />}<span>{folder.name}</span><small>{folder.modelCount}</small></button>{renderFolders(folder.id, depth + 1)}</div>;
   });
-  const modelQuery: ModelQuery = {
+  const modelQuery = useMemo<ModelQuery>(() => ({
     search: debouncedSearch || undefined,
     folderId: view === "folders" ? selectedFolderId : undefined,
     collectionId: view === "collections" ? selectedCollectionId : undefined,
@@ -97,7 +121,7 @@ export function LibraryView({ onNewCollection, onNewProject, roots }: { onNewCol
     recent: view === "recent" || undefined,
     format: formatFilter || undefined,
     availability: availabilityFilter || undefined,
-    tagId: tagFilter || undefined,
+    tagId: tagFilter === NURB_TAG && !onLibrary ? undefined : tagFilter || undefined,
     dateField: dateFrom || dateTo ? dateField : undefined,
     dateFrom: dateFrom || undefined,
     dateTo: dateTo || undefined,
@@ -105,16 +129,20 @@ export function LibraryView({ onNewCollection, onNewProject, roots }: { onNewCol
     trashed: view === "trash" || undefined,
     sort: modelSort,
     limit: 48
-  };
-  const { data, isLoading, isFetchingNextPage, hasNextPage, fetchNextPage } = useInfiniteQuery({
+  }), [debouncedSearch, view, selectedFolderId, selectedCollectionId, formatFilter, availabilityFilter,
+    tagFilter, onLibrary, dateFrom, dateTo, dateField, modelSort]);
+  const { data, isLoading: loadingModels, isFetchingNextPage, hasNextPage, fetchNextPage } = useInfiniteQuery({
     queryKey: ["models", modelQuery],
-    enabled: view !== "duplicates",
+    enabled: view !== "duplicates" && !nurbOnly,
     initialPageParam: null as string | null,
     queryFn: ({ pageParam }) => api.models({ ...modelQuery, cursor: pageParam ?? undefined }),
     getNextPageParam: (page) => page.nextCursor
   });
-  const models = data?.pages.flatMap((page) => page.items) ?? [];
-  const total = data?.pages[0]?.total ?? 0;
+  const isLoading = loadingModels || (onLibrary && nurb.loading);
+  const { models, total } = useMemo(() => libraryItems(
+    data?.pages.flatMap(page => page.items) ?? [], data?.pages[0]?.total ?? 0,
+    view, modelQuery, nurb.items, nurb.byModel
+  ), [data, view, modelQuery, nurb.items, nurb.byModel]);
   const loadMore = useCallback(() => { void fetchNextPage(); }, [fetchNextPage]);
   const pagination = { loadingMore: isFetchingNextPage, hasMore: Boolean(hasNextPage), onLoadMore: loadMore };
   const duplicateQuery = useInfiniteQuery({
@@ -124,7 +152,7 @@ export function LibraryView({ onNewCollection, onNewProject, roots }: { onNewCol
     queryFn: ({ pageParam }) => api.duplicateGroups(pageParam, 48),
     getNextPageParam: (page) => page.nextOffset
   });
-  const duplicateGroups = duplicateQuery.data?.pages.flatMap((page) => page.items) ?? [];
+  const duplicateGroups = useMemo(() => duplicateQuery.data?.pages.flatMap((page) => page.items) ?? [], [duplicateQuery.data]);
   const invalidate = useCallback(() => { void queryClient.invalidateQueries({ queryKey: ["models"] }); }, [queryClient]);
   const scopeButton = (kind: "folder" | "collection", id?: string) => {
     if (!remote || !id || !mirror.enabled) return null;
@@ -159,6 +187,15 @@ export function LibraryView({ onNewCollection, onNewProject, roots }: { onNewCol
     }
   };
 
+  const activeFilters = [formatFilter, availabilityFilter, modelQuery.tagId, dateFrom || dateTo].filter(Boolean).length;
+  const gridControls = (
+    <>
+      <FilterControl count={activeFilters} />
+      <SortControl value={modelSort} onChange={setModelSort} />
+      <DensityControl />
+    </>
+  );
+
   if (view === "folders") {
     return (
       <div className="split-browser">
@@ -168,8 +205,8 @@ export function LibraryView({ onNewCollection, onNewProject, roots }: { onNewCol
           {renderFolders()}
         </aside>
         <section className="content-view content-view--grid">
-          <header className="view-header"><div><div className="eyebrow">{t("3D Projects / {folder}", { folder: selectedFolder?.relativePath ?? t("All folders") })}</div><h1>{selectedFolder?.name ?? t("Folders")}</h1><p>{t("{count} projects in this location", { count: total })}</p></div><div className="view-header__controls">{scopeButton("folder", selectedFolderId)}<SortControl value={modelSort} onChange={setModelSort} /><DensityControl /></div></header>
-          <ModelGrid models={models} loading={isLoading} {...pagination} onChanged={invalidate} {...mirrorGridProps} /><SelectionBar />
+          <header className="view-header"><div><div className="eyebrow">{t("3D Projects / {folder}", { folder: selectedFolder?.relativePath ?? t("All folders") })}</div><h1>{selectedFolder?.name ?? t("Folders")}</h1><p>{t("{count} projects in this location", { count: total })}</p></div><div className="view-header__controls">{scopeButton("folder", selectedFolderId)}{gridControls}</div></header>
+          <ModelGrid models={models} loading={isLoading} {...pagination} onChanged={invalidate} {...mirrorGridProps} /><SelectionBar mirror={mirror} />
         </section>
       </div>
     );
@@ -191,12 +228,20 @@ export function LibraryView({ onNewCollection, onNewProject, roots }: { onNewCol
 
   const title = view === "trash" ? t("Trash") : view === "saved" ? selectedSavedSearch?.name ?? t("Saved search") : search ? t("Results for “{search}”", { search }) : view === "favorites" ? t("Favorites") : view === "recent" ? t("Recent") : view === "collections" ? selectedCollection?.name ?? t("Collection") : t("Your library");
   const subtitle = view === "trash" ? t("Projects stay here until you restore or permanently delete them.") : view === "saved" ? t("{count} projects matching this saved search", { count: total }) : search ? t("{count} matching projects", { count: total }) : view === "favorites" ? t("Projects you want close at hand.") : view === "recent" ? t("Projects you added, changed, or opened recently.") : view === "collections" ? selectedCollection?.smart ? t("{count} projects matching this collection’s rules", { count: total }) : t("{count} projects from across your folders", { count: total }) : plural(total, "{count} project in your library", "{count} projects in your library");
-  const firstUseEmpty = view === "library" && !search && !formatFilter && !availabilityFilter && !tagFilter && !dateFrom && !dateTo && !isLoading && total === 0 && roots.every((root) => root.modelCount === 0);
+  const firstUseEmpty = view === "library" && !search && !activeFilters && !isLoading && total === 0 && roots.every((root) => root.modelCount === 0);
   return (
     <section className={`content-view content-view--grid ${view === "library" && !search ? "library-home" : ""}`}>
-      <header className="view-header"><div><div className="eyebrow">{view === "library" ? t("Local 3D project library") : t(view === "favorites" ? "Favorites" : view === "recent" ? "Recent" : view === "saved" ? "Saved search" : "Collections")}</div><h1>{title}</h1><p>{subtitle}</p></div><div className="view-header__controls">{view === "collections" && scopeButton("collection", selectedCollectionId)}{view === "saved" && selectedSavedSearch && <><button className="icon-button" title={t("Rename saved search")} aria-label={t("Rename saved search")} onClick={async () => { const name = window.prompt(t("Name this search"), selectedSavedSearch.name); if (!name?.trim()) return; await api.saveSavedSearch({ id: selectedSavedSearch.id, name: name.trim(), query: selectedSavedSearch.query }); await queryClient.invalidateQueries({ queryKey: ["saved-searches"] }); }}><Pencil size={15} /></button><button className="icon-button" title={t("Delete saved search")} aria-label={t("Delete saved search")} onClick={async () => { await api.deleteSavedSearch(selectedSavedSearch.id); await queryClient.invalidateQueries({ queryKey: ["saved-searches"] }); selectView("library"); }}><Trash2 size={16} /></button></>}<SortControl value={modelSort} onChange={setModelSort} /><DensityControl /></div></header>
+      <header className="view-header"><div><div className="eyebrow">{view === "library" ? librarySource : t(view === "favorites" ? "Favorites" : view === "recent" ? "Recent" : view === "saved" ? "Saved search" : "Collections")}</div><h1>{title}</h1><p>{subtitle}</p></div><div className="view-header__controls">
+        {remote && view === "library" && <button className="button button--quiet" title={t("Remote library")} onClick={() => {
+          window.location.hash = "remote-library";
+          selectView("settings");
+        }}>
+          {mirror.error || mirror.settings?.lastError ? <TriangleAlert size={15} /> : <HardDrive size={15} />}
+          {t(!mirror.enabled ? "Online only" : mirror.settings?.mode === "selected" ? "Selected projects" : "Entire library")}
+        </button>}
+        {view === "collections" && scopeButton("collection", selectedCollectionId)}{view === "saved" && selectedSavedSearch && <><button className="icon-button" title={t("Rename saved search")} aria-label={t("Rename saved search")} onClick={async () => { const name = window.prompt(t("Name this search"), selectedSavedSearch.name); if (!name?.trim()) return; await api.saveSavedSearch({ id: selectedSavedSearch.id, name: name.trim(), query: selectedSavedSearch.query }); await queryClient.invalidateQueries({ queryKey: ["saved-searches"] }); }}><Pencil size={15} /></button><button className="icon-button" title={t("Delete saved search")} aria-label={t("Delete saved search")} onClick={async () => { await api.deleteSavedSearch(selectedSavedSearch.id); await queryClient.invalidateQueries({ queryKey: ["saved-searches"] }); selectView("library"); }}><Trash2 size={16} /></button></>}{gridControls}</div></header>
       {view === "library" && !search && collections.length > 0 && <div className="home-collections"><div className="section-heading"><h2>{t("Collections")}</h2><button onClick={() => useAppStore.getState().selectView("collections")}>{t("View all")} <ArrowRight size={14} /></button></div><div className="home-collection-row">{collections.slice(0, 4).map((collection) => <button key={collection.id} onClick={() => selectCollection(collection.id)}><span style={{ background: collection.color }}>{collection.symbol.slice(0, 1).toUpperCase()}</span><div><strong>{collection.name}</strong><small>{plural(collection.modelCount, "{count} project", "{count} projects")}</small></div></button>)}</div><div className="section-heading section-heading--models"><h2>{sortLabel(modelSort)}</h2><span>{t("{count} total", { count: total })}</span></div></div>}
-      {firstUseEmpty ? <FirstLibraryState roots={roots} addingFolder={addingFolder} error={folderError} onAddFolder={() => void addFolder()} onNewProject={onNewProject} remote={remote} /> : <ModelGrid models={models} loading={isLoading} {...pagination} context={view === "recent" ? "date" : search ? "format" : "folder"} onChanged={invalidate} trashed={view === "trash"} {...mirrorGridProps} />}{view !== "trash" && !firstUseEmpty && <SelectionBar />}
+      {firstUseEmpty ? <FirstLibraryState roots={roots} addingFolder={addingFolder} error={folderError} onAddFolder={() => void addFolder()} onNewProject={onNewProject} remote={remote} /> : <ModelGrid models={models} loading={isLoading} {...pagination} context={view === "recent" ? "date" : search ? "format" : "folder"} onChanged={invalidate} trashed={view === "trash"} {...mirrorGridProps} />}{view !== "trash" && !firstUseEmpty && <SelectionBar mirror={mirror} />}
     </section>
   );
 }

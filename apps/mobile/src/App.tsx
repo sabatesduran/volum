@@ -1,19 +1,20 @@
 import { confirmAction } from "./lib/confirm";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { cancel, Format, requestPermissions, scan } from "@tauri-apps/plugin-barcode-scanner";
-import { open } from "@tauri-apps/plugin-dialog";
+import { pickModelFile } from "./lib/modelPicker";
 import {
   Boxes, Camera, CircleAlert, Heart, LibraryBig, LoaderCircle, QrCode, Settings2,
   ShieldCheck, Wifi, X,
 } from "lucide-react";
 import volumIcon from "./assets/volum-icon-transparent.png";
+import { ErrorState } from "./components/ErrorState";
 import { Brand } from "./components/Brand";
 import { QrScannerOverlay } from "./components/QrScannerOverlay";
-import type { Tab } from "./features/library/LibraryScreen";
+import type { LibraryView, Tab } from "./features/library/LibraryScreen";
 import { clearCredential, loadCredential, prepareCredentialStore, saveCredential } from "./lib/credentials";
-import { clearOfflineProjects, listOfflineManifests, listOfflineScopes, syncOfflineScope } from "./lib/offline";
+import { clearOfflineProjects, listOfflineManifests, refreshOfflineLibrary } from "./lib/offline";
 import { clearMediaCache } from "./lib/mediaCache";
 import { demoCredential, isDemoCredential } from "./lib/demo";
 import { localizedError, t, useLanguage } from "./lib/i18n";
@@ -24,7 +25,7 @@ import {
   takeOpenedStls,
   type LocalStlFile,
 } from "./lib/localStl";
-import { CompanionError, filenameFromFilePath, mutateJson, pairWithDesktop, pairingPayloadWithAddress, parsePairingPayload, requestJson, transportForServerUrl, verifyServerIdentity } from "./lib/transport";
+import { CompanionError, mutateJson, pairWithDesktop, pairingPayloadWithAddress, parsePairingPayload, requestJson, transportForServerUrl, verifyServerIdentity } from "./lib/transport";
 import type { Credential, PairingPayload, ServerStatus } from "./types";
 
 const LibraryScreen = lazy(() => import("./features/library/LibraryScreen").then((module) => ({ default: module.LibraryScreen })));
@@ -38,7 +39,7 @@ function ScreenFallback() {
   return <main className="launch-screen" role="status"><LoaderCircle className="spin" /><span>{t("Opening…")}</span></main>;
 }
 
-export function PairingScreen({ onPaired, onDemo, onCancel }: { onPaired: (credential: Credential) => void; onDemo: () => void; onCancel?: () => void }) {
+export function PairingScreen({ onPaired, onDemo, onCancel }: { onPaired: (credential: Credential) => void; onDemo?: () => void; onCancel?: () => void }) {
   const [manual, setManual] = useState(false);
   const [payloadText, setPayloadText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -113,15 +114,15 @@ export function PairingScreen({ onPaired, onDemo, onCancel }: { onPaired: (crede
   };
 
   return <main className="pairing-screen">
-    {onCancel && <button className="pairing-cancel round-button" aria-label={t("Back to STL preview")} onClick={onCancel}><X /></button>}
+    {onCancel && <button className="pairing-cancel round-button" data-mobile-back aria-label={t("Back to 3D preview")} disabled={busy || scanning} onClick={onCancel}><X /></button>}
     <section className="pairing-intro">
       <div className="pairing-icon-stage" aria-hidden="true"><span /><span /><img src={volumIcon} alt="" /></div>
       <div className="eyebrow">{t("Your private 3D library")}</div>
-      <h1>{t("From desktop")}<br />{t("to workbench.")}</h1>
+      <h1>{t("From library")}<br />{t("to workbench.")}</h1>
       <p>{t("Keep project files, photos, parts, and build steps close while you print.")}</p>
     </section>
     <section className="pairing-card">
-      <div className="pairing-card__heading"><span><QrCode /></span><div><strong>{t("Connect to Volum Desktop")}</strong><p>{t("Open Settings → Companion Access on your Mac or PC.")}</p></div></div>
+      <div className="pairing-card__heading"><span><QrCode /></span><div><strong>{t("Connect to your library")}</strong><p>{t("On a NAS, choose Pair device in the server admin. If your computer hosts the library, use Settings → Mobile access.")}</p></div></div>
       {pendingPayload ? <div className="pairing-review">
         <div className="pairing-review__server"><strong>{pendingPayload.serverName}</strong><span>{t("Verify the address before connecting")}</span></div>
         <label><span>{t("Server address")}</span><input value={serverAddress} disabled={busy} autoCapitalize="off" autoCorrect="off" onChange={(event) => { setServerAddress(event.target.value); setAcceptPrivateHttp(false); }} /></label>
@@ -134,40 +135,52 @@ export function PairingScreen({ onPaired, onDemo, onCancel }: { onPaired: (crede
           } catch { return <div className="connection-security is-error"><CircleAlert />{t("Enter a valid server origin.")}</div>; }
         })()}
         <button className="button button--primary button--large" disabled={busy || (() => { try { return transportForServerUrl(serverAddress, pendingPayload) === "private-http" && !acceptPrivateHttp; } catch { return true; } })()} onClick={() => void connect()}>{busy ? <LoaderCircle className="spin" /> : <Wifi />}{t("Verify and connect")}</button>
-        <button className="text-button" disabled={busy} onClick={() => setPendingPayload(undefined)}>{t("Scan a different code")}</button>
+        <button className="text-button" data-mobile-back disabled={busy} onClick={() => setPendingPayload(undefined)}>{t("Scan a different code")}</button>
       </div> : manual ? <div className="manual-pairing">
-        <label><span>{t("Pairing data")}</span><textarea value={payloadText} onChange={(event) => setPayloadText(event.target.value)} placeholder={t("Paste from Volum Desktop")} autoCapitalize="off" autoCorrect="off" /></label>
+        <label><span>{t("Pairing data")}</span><textarea value={payloadText} onChange={(event) => setPayloadText(event.target.value)} placeholder={t("Paste the server’s pairing data")} autoCapitalize="off" autoCorrect="off" /></label>
         <button className="button button--primary button--large" disabled={busy || !payloadText.trim()} onClick={() => prepareConnection(payloadText)}><Wifi />{t("Review connection")}</button>
-        <button className="text-button" onClick={() => setManual(false)}>{t("Use the camera instead")}</button>
+        <button className="text-button" data-mobile-back onClick={() => setManual(false)}>{t("Use the camera instead")}</button>
       </div> : <div className="pairing-actions">
-        <button className="button button--primary button--large" disabled={busy || scanning} onClick={() => void scanCode()}>{busy || scanning ? <LoaderCircle className="spin" /> : <QrCode />}{t(busy ? "Connecting…" : "Scan desktop code")}</button>
-        <button className="text-button" disabled={scanning} onClick={() => setManual(true)}>{t("Enter pairing data manually")}</button>
-        <button id="store-demo" className="demo-button" disabled={scanning} onClick={onDemo}><LibraryBig />{t("Explore the demo library")}</button>
+        <button className="button button--primary button--large" disabled={busy || scanning} onClick={() => void scanCode()}>{busy || scanning ? <LoaderCircle className="spin" /> : <QrCode />}{t(busy ? "Connecting…" : "Scan pairing code")}</button>
+        <button className="text-button" disabled={busy || scanning} onClick={() => setManual(true)}>{t("Enter pairing data manually")}</button>
+        {onDemo && <button id="store-demo" className="demo-button" disabled={busy || scanning} onClick={onDemo}><LibraryBig />{t("Explore the demo library")}</button>}
       </div>}
       {error && <div className="error-banner" role="alert"><CircleAlert size={17} /><span>{error}</span></div>}
       <footer><ShieldCheck size={15} /><span><strong>{t("Private by design")}</strong>{t("No account, cloud, or public relay.")}</span></footer>
     </section>
-    {scanning && <QrScannerOverlay title={t("Scan the pairing code")} instructions={t("Point the camera at the code shown in Volum Desktop. You can cancel at any time.")} onCancel={() => void cancelPairingScan()} />}
+    {scanning && <QrScannerOverlay title={t("Scan the pairing code")} instructions={t("Point the camera at the code on the server or computer hosting your library.")} onCancel={() => void cancelPairingScan()} />}
   </main>;
 }
 
 export function CompanionApp({ credential, initialProjectId, onInitialProjectOpened, onCredentialChange, onUnpair, onPreviewStl, verified, onVerified, onRevoked }: { credential: Credential; initialProjectId?: string; onInitialProjectOpened?: () => void; onCredentialChange: (credential: Credential) => void; onUnpair: () => void; onPreviewStl: (filePath: string, filename: string) => Promise<void>; verified: boolean; onVerified: (baseUrl: string) => void; onRevoked: () => void }) {
   const queryClient = useQueryClient();
   const observedRevision = useRef("");
-  const syncingRevision = useRef("");
+  const refresh = useRef({ busy: false, revision: "", retryAt: 0 });
+  const [syncFailed, setSyncFailed] = useState(false);
   const [tab, setTab] = useState<Tab>("library");
   const [projectId, setProjectId] = useState<string | undefined>(initialProjectId);
+  const [returnView, setReturnView] = useState<LibraryView>();
   const [collectionId, setCollectionId] = useState<string>();
   const [checkingIdentity, setCheckingIdentity] = useState(false);
+  const visible = useSyncExternalStore(focusManager.subscribe, () => focusManager.isFocused());
+  const pollServer = visible && !isDemoCredential(credential);
   const status = useQuery({
     queryKey: ["status", credential.baseUrl],
     queryFn: () => requestJson<ServerStatus>(credential, "/api/v1/status"),
     enabled: verified,
-    refetchInterval: () => verified && document.visibilityState === "visible" ? 15_000 : false,
+    refetchInterval: pollServer ? 15_000 : false,
     refetchOnReconnect: true,
   });
+  const connected = verified && !status.isError;
+  const saved = useQuery({
+    queryKey: ["offline-manifests", credential.serverId],
+    queryFn: () => listOfflineManifests(credential.serverId),
+    enabled: verified && status.isError,
+    staleTime: Infinity,
+  });
+  const noSavedProjects = verified && status.isError && !saved.isPending && !saved.data?.length;
   const invalidateRemoteQueries = useCallback(() => {
-    void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] !== "status" && query.queryKey[0] !== "offline-project" && query.queryKey[0] !== "offline-manifests" });
+    void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] !== "status" && !String(query.queryKey[0]).startsWith("offline-") });
   }, [queryClient]);
   const retryIdentity = useCallback(async () => {
     if (checkingIdentity || isDemoCredential(credential)) return;
@@ -189,52 +202,78 @@ export function CompanionApp({ credential, initialProjectId, onInitialProjectOpe
     observedRevision.current = next;
   }, [invalidateRemoteQueries, status.data?.libraryRevision]);
   useEffect(() => {
-    const revision = status.data?.libraryRevision;
-    if (!verified || !revision || syncingRevision.current === revision) return;
-    syncingRevision.current = revision;
-    void (async () => {
-      try {
-        const scopes = await listOfflineScopes(credential.serverId);
-        for (const scope of scopes) {
-          if (scope.libraryRevision === revision) continue;
-          try {
-            await syncOfflineScope(credential, scope, revision);
-          } catch {
-            continue;
-          }
-        }
-      } catch {
-        return;
+    let timer: number | undefined;
+    const updated = (event: Event) => {
+      // A manually selected view can fail after this revision was already synced.
+      if ((event as CustomEvent).detail?.retryScope) {
+        refresh.current.retryAt = Math.min(refresh.current.retryAt, Date.now() + 60_000);
+        setSyncFailed(true);
       }
-    })();
-  }, [credential, status.data?.libraryRevision, verified]);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        void queryClient.invalidateQueries({ predicate: (query) => String(query.queryKey[0]).startsWith("offline-") });
+      }, 100);
+    };
+    window.addEventListener("volum-offline-change", updated);
+    return () => { window.clearTimeout(timer); window.removeEventListener("volum-offline-change", updated); };
+  }, [queryClient]);
+  useEffect(() => {
+    const revision = status.data?.libraryRevision;
+    const run = refresh.current;
+    if (!connected || !revision || run.busy || !pollServer) return;
+    const key = `${credential.serverId}:${revision}`;
+    if (run.revision === key && Date.now() < run.retryAt) return;
+    run.busy = true;
+    void refreshOfflineLibrary(credential, revision).catch(() => false).then((complete) => {
+      run.busy = false;
+      run.revision = key;
+      run.retryAt = complete ? Infinity : Date.now() + 60_000;
+      setSyncFailed(!complete);
+    });
+  }, [connected, credential, pollServer, status.data?.libraryRevision, status.dataUpdatedAt]);
   useEffect(() => {
     if (status.error instanceof CompanionError && status.error.status === 401) onRevoked();
   }, [onRevoked, status.error]);
   useEffect(() => {
-    if (verified || isDemoCredential(credential)) return;
-    const retryWhenVisible = () => {
-      if (document.visibilityState === "visible") void retryIdentity();
-    };
+    if (verified || !pollServer || checkingIdentity) return;
+    const retryWhenVisible = () => void retryIdentity();
     const interval = window.setInterval(retryWhenVisible, 15_000);
     window.addEventListener("online", retryWhenVisible);
     return () => {
       window.clearInterval(interval);
       window.removeEventListener("online", retryWhenVisible);
     };
-  }, [credential, retryIdentity, verified]);
+  }, [checkingIdentity, pollServer, retryIdentity, verified]);
   useEffect(() => {
     if (initialProjectId) onInitialProjectOpened?.();
   }, [initialProjectId, onInitialProjectOpened]);
-  const canWrite = verified && Boolean(status.data?.capabilities.organizationWrites);
-  if (projectId) return <Suspense fallback={<ScreenFallback />}><ProjectDetailScreen key={projectId} credential={credential} id={projectId} canWrite={canWrite} onBack={() => setProjectId(undefined)} onOpen={setProjectId} /></Suspense>;
-  const chooseTab = (next: Tab) => { setTab(next); if (next !== "library") setCollectionId(undefined); };
+  useLayoutEffect(() => {
+    if ((projectId || !returnView) && window.scrollY) window.scrollTo(0, 0);
+  }, [tab, projectId, returnView]);
+  const canWrite = connected && Boolean(status.data?.capabilities.organizationWrites);
+  const canUploadPhotos = connected && Boolean(status.data?.capabilities.photoUploads);
+  if (projectId) return <Suspense fallback={<ScreenFallback />}>
+    <ProjectDetailScreen key={projectId} credential={credential} id={projectId} connected={connected}
+      canWrite={canWrite} photosEnabled={canUploadPhotos}
+      filesEnabled={connected && Boolean(status.data?.capabilities.fileUploads)}
+      onBack={() => setProjectId(undefined)} onOpen={setProjectId} />
+  </Suspense>;
+  const chooseTab = (next: Tab) => {
+    if (next === tab) {
+      window.scrollTo(0, 0);
+      return;
+    }
+    setReturnView(undefined);
+    setTab(next);
+    if (next !== "library") setCollectionId(undefined);
+  };
   return <div className={`app-shell ${isDemoCredential(credential) ? "is-demo" : ""}`}>
-    {!verified && !isDemoCredential(credential) && <div className="offline-connection-banner" role="status"><span>{t("Volum Desktop is unreachable. Showing offline copies.")}</span><button className="text-button" disabled={checkingIdentity} onClick={() => void retryIdentity()}>{checkingIdentity ? <LoaderCircle className="spin" /> : t("Try again")}</button></div>}
-    <Suspense fallback={<ScreenFallback />}>{tab === "collections" ? <CollectionsScreen credential={credential} canWrite={canWrite} verified={verified} onSelect={(id) => { setCollectionId(id); setTab("library"); }} onOpen={setProjectId} /> : tab === "upload" ? <UploadScreen credential={credential} photosEnabled={verified && Boolean(status.data?.capabilities.photoUploads)} onOpen={setProjectId} onPreviewStl={onPreviewStl} /> : tab === "settings" ? <SettingsScreen credential={credential} status={status.data} onCredentialChange={onCredentialChange} onRefresh={() => status.refetch()} onUnpair={onUnpair} /> : <LibraryScreen credential={credential} tab={tab} selectedCollection={collectionId} verified={verified} onCollection={setCollectionId} onOpen={setProjectId} />}</Suspense>
+    {!connected && !noSavedProjects && !isDemoCredential(credential) && <div className="offline-connection-banner" role="status"><span>{t("The server is unreachable. Showing offline copies.")}</span><button className="text-button" disabled={checkingIdentity} onClick={() => void (verified ? status.refetch() : retryIdentity())}>{checkingIdentity ? <LoaderCircle className="spin" /> : t("Try again")}</button></div>}
+    <Suspense fallback={<ScreenFallback />}>{tab === "collections" ? <CollectionsScreen credential={credential} canWrite={canWrite} verified={connected} onSelect={(id) => { setCollectionId(id); setTab("library"); }} onOpen={setProjectId} /> : tab === "upload" ? <UploadScreen credential={credential} connected={connected} photosEnabled={canUploadPhotos} onOpen={setProjectId} onPreviewStl={onPreviewStl} /> : tab === "settings" ? <SettingsScreen credential={credential} status={connected ? status.data : undefined} syncFailed={syncFailed} onCredentialChange={onCredentialChange} onRefresh={() => status.refetch()} onUnpair={onUnpair} /> : noSavedProjects ? <main className="library-screen"><ErrorState error={status.error} retrying={status.isFetching} onRetry={() => void status.refetch()} /></main> : <LibraryScreen key={tab} credential={credential} tab={tab} selectedCollection={collectionId} verified={connected}
+      initialView={returnView} onCollection={setCollectionId} onOpen={(id, view) => { setReturnView(view); setProjectId(id); }} />}</Suspense>
     <nav className="bottom-nav">{([
       ["library", "Library", LibraryBig], ["favorites", "Favorites", Heart], ["upload", "Capture", Camera], ["collections", "Collections", Boxes], ["settings", "Settings", Settings2]
-    ] as Array<[Tab, string, typeof LibraryBig]>).map(([id, label, Icon]) => <button id={`nav-${id}`} key={id} className={tab === id ? "is-active" : ""} disabled={id === "upload" && !verified && !isDemoCredential(credential)} onClick={() => chooseTab(id)}><Icon size={20} fill={id === "favorites" && tab === id ? "currentColor" : "none"} /><span>{t(label)}</span></button>)}</nav>
+    ] as Array<[Tab, string, typeof LibraryBig]>).map(([id, label, Icon]) => <button id={`nav-${id}`} key={id} aria-current={tab === id ? "page" : undefined} className={tab === id ? "is-active" : ""} onClick={() => chooseTab(id)}><Icon size={20} fill={id === "favorites" && tab === id ? "currentColor" : "none"} /><span>{t(label)}</span></button>)}</nav>
   </div>;
 }
 
@@ -340,23 +379,10 @@ export function App() {
     }
   }, []);
   const previewSelectedStl = useCallback(async (filePath: string, filename: string) => {
-    setStagingLocalFile(true);
-    try {
-      replaceLocalFile(await stageSelectedStl(filePath, filename));
-    } finally {
-      setStagingLocalFile(false);
-    }
+    // Keep the initiating screen mounted so it can report a staging error.
+    replaceLocalFile(await stageSelectedStl(filePath, filename));
   }, [replaceLocalFile]);
-  const replaceFromPicker = useCallback(async () => {
-    const selected = await open({
-      multiple: false,
-      directory: false,
-      title: t("Choose an STL, 3MF, OBJ, STEP, or STP file"),
-      filters: [{ name: t("3D files"), extensions: ["stl", "3mf", "obj", "step", "stp"] }],
-    });
-    if (!selected || Array.isArray(selected)) return;
-    await previewSelectedStl(selected, filenameFromFilePath(selected));
-  }, [previewSelectedStl]);
+  const replaceFromPicker = useCallback(() => pickModelFile(previewSelectedStl), [previewSelectedStl]);
   const discardLocalFile = useCallback(() => {
     const current = localFileRef.current;
     localFileRef.current = undefined;
@@ -440,7 +466,7 @@ export function App() {
     setCredential(undefined);
     setVerified(false);
     const alerts = [
-      revokeError ? t("This device was removed here, but Volum Desktop could not be reached. Revoke it from Companion Access on the desktop.") : "",
+      revokeError ? t("This device was removed locally. Revoke it on the server when you reconnect.") : "",
       cacheError ? t("This device was unpaired, but its offline cache could not be fully removed: {error}", { error: localizedError(cacheError) }) : "",
     ].filter(Boolean);
     if (alerts.length) window.alert(alerts.join("\n\n"));
@@ -451,11 +477,11 @@ export function App() {
   } else if (localFile && pairingForLocalFile) {
     content = <PairingScreen
       onPaired={(next) => { setCredential(next); setVerified(true); setPairingForLocalFile(false); }}
-      onDemo={() => undefined}
       onCancel={() => { setPairingForLocalFile(false); setResumeLocalSave(false); }}
     />;
   } else if (localFile) {
     content = <Suspense fallback={<ScreenFallback />}><LocalStlPreviewScreen
+      key={localFile.cachePath}
       file={localFile}
       credential={credential}
       startSaving={resumeLocalSave}
@@ -468,7 +494,7 @@ export function App() {
   } else if (loading) {
     content = <main className="launch-screen"><Brand /><LoaderCircle className="spin" /></main>;
   } else if (revokedCredential) {
-    content = <main className="launch-screen identity-verification-error"><Brand /><CircleAlert /><strong>{t("This device is no longer paired with Volum Desktop")}</strong><button className="button button--primary" onClick={() => void forgetRevokedCredential()}><Wifi />{t("Pair again")}</button></main>;
+    content = <main className="launch-screen identity-verification-error"><Brand /><CircleAlert /><strong>{t("This device is no longer paired with the server")}</strong><button className="button button--primary" onClick={() => void forgetRevokedCredential()}><Wifi />{t("Pair again")}</button></main>;
   } else if (unverifiedCredential) {
     content = <main className="launch-screen identity-verification-error"><Brand /><CircleAlert /><strong>{t("Server identity could not be verified")}</strong><span>{verificationError}</span><button className="button button--primary" disabled={loading} onClick={() => void verifySavedCredential(unverifiedCredential)}>{loading ? <LoaderCircle className="spin" /> : <Wifi />}{t("Try again")}</button><button className="text-button" disabled={loading} onClick={() => void forgetUnverifiedCredential()}>{t("Forget saved server")}</button></main>;
   } else {
@@ -476,5 +502,5 @@ export function App() {
       ? <CompanionApp credential={credential} initialProjectId={initialProjectId} onInitialProjectOpened={() => setInitialProjectId(undefined)} onCredentialChange={setCredential} onUnpair={() => void unpair()} onPreviewStl={previewSelectedStl} verified={verified} onVerified={handleVerified} onRevoked={handleRevoked} />
       : <PairingScreen onPaired={(next) => { setCredential(next); setVerified(true); }} onDemo={() => { setCredential(demoCredential); setVerified(true); }} />;
   }
-  return <>{content}{incomingError && <div className="sheet-scrim"><section className="mobile-sheet incoming-file-error" role="alertdialog" aria-modal="true"><header><div><span className="eyebrow">{t("OPEN 3D FILE")}</span><h2>{t("This file could not be opened")}</h2></div><button className="round-button" aria-label={t("Close")} onClick={() => setIncomingError("")}><X /></button></header><div className="error-banner"><CircleAlert />{incomingError}</div><button className="button button--primary button--large sheet-submit" onClick={() => setIncomingError("")}>{t("Continue")}</button></section></div>}</>;
+  return <>{content}{incomingError && <div className="sheet-scrim"><section className="mobile-sheet incoming-file-error" role="alertdialog" aria-modal="true"><header><div><span className="eyebrow">{t("OPEN 3D FILE")}</span><h2>{t("This file could not be opened")}</h2></div><button className="round-button" data-mobile-back aria-label={t("Close")} onClick={() => setIncomingError("")}><X /></button></header><div className="error-banner"><CircleAlert />{incomingError}</div><button className="button button--primary button--large sheet-submit" onClick={() => setIncomingError("")}>{t("Continue")}</button></section></div>}</>;
 }

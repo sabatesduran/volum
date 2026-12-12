@@ -19,7 +19,7 @@ The APK and its SHA-256 checksum are published together on [GitHub Releases](htt
 
 Open the [Volum Companion public beta](https://testflight.apple.com/join/Vcet13mC) on your iPhone or iPad. Install Apple’s free TestFlight app if prompted, then select **Accept** and **Install**.
 
-Keep automatic beta updates enabled so the app remains compatible with the server protocol. Apple may limit access when the beta reaches its tester capacity.
+Check the version and build shown in TestFlight. The iOS beta is distributed separately and may appear later than the GitHub release. Apple may limit access when the beta reaches its tester capacity.
 
 Do not install mobile packages from unofficial mirrors. Pairing tokens grant access to private library metadata and should only be handled by builds you trust.
 
@@ -37,9 +37,9 @@ See [Mobile development](../development/mobile) for exact repository commands.
 
 ## Before opening the app
 
-1. Confirm the mobile device can reach the Volum host. Installing [Tailscale](https://tailscale.com/) on both devices is the easiest option.
+1. Confirm the mobile device can reach the Volum host. Choose a [connection route](./networking) that matches the host configuration.
 2. If you use a LAN, WireGuard, Twingate, ZeroTier, or another VPN, confirm its private route is active. Public routes require trusted HTTPS.
 3. Confirm the Volum host is online.
 4. Ask the host owner to create a new pairing code.
 
-The mobile app requests camera access only when you scan a pairing or project QR code. Photo and notification permissions are requested only when the corresponding feature needs them.
+The app can request camera access when you scan a QR code or take a project photo. Photo library and notification permissions are requested when you use those features.

@@ -15,7 +15,6 @@ const MAX_PREVIEW_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES: usize = 10_000;
 const MAX_EMBEDDED_THUMBNAIL_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_MODEL_XML_BYTES: u64 = 128 * 1024 * 1024;
 
 pub fn parse_metadata(path: &Path, extension: &str) -> AssetMetadata {
     match extension {
@@ -140,35 +139,22 @@ fn parse_stl(path: &Path) -> Result<AssetMetadata, String> {
 }
 
 fn parse_obj(path: &Path) -> Result<AssetMetadata, String> {
-    let source = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let source = std::fs::read(path).map_err(|error| error.to_string())?;
+    let mut materials = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mesh = volum_mesh::obj::parse(&source, volum_mesh::DESKTOP_TRIANGLES, |name| {
+        if seen.insert(name.clone()) {
+            materials.push(name);
+        }
+    })?;
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];
-    let mut faces = 0_u64;
-    let mut materials = Vec::new();
-    for line in source.lines() {
-        let values: Vec<_> = line.split_whitespace().collect();
-        match values.first().copied() {
-            Some("v") if values.len() >= 4 => {
-                for axis in 0..3 {
-                    if let Ok(value) = values[axis + 1].parse::<f64>() {
-                        min[axis] = min[axis].min(value);
-                        max[axis] = max[axis].max(value);
-                    }
-                }
-            }
-            Some("f") => faces += values.len().saturating_sub(3) as u64,
-            Some("usemtl") if values.len() > 1 => {
-                let name = values[1..].join(" ");
-                if !materials.contains(&name) {
-                    materials.push(name);
-                }
-            }
-            _ => {}
-        }
+    for point in mesh.points() {
+        include_point(&mut min, &mut max, point);
     }
     Ok(AssetMetadata {
         dimensions_mm: dimensions(min, max),
-        triangle_count: Some(faces),
+        triangle_count: Some(mesh.triangles.len() as u64),
         material_names: materials,
         ..Default::default()
     })
@@ -178,82 +164,32 @@ fn parse_3mf(path: &Path) -> Result<AssetMetadata, String> {
     let file = File::open(path).map_err(|error| error.to_string())?;
     let mut archive = ZipArchive::new(file).map_err(|error| error.to_string())?;
     validate_archive(&mut archive)?;
-    let mut model_xml = String::new();
-    let mut warning = None;
-    for index in 0..archive.len() {
-        let entry = archive.by_index(index).map_err(|error| error.to_string())?;
-        if entry
-            .name()
-            .map_err(|error| error.to_string())?
-            .to_ascii_lowercase()
-            .ends_with(".model")
-        {
-            if entry.size() > MAX_MODEL_XML_BYTES {
-                warning =
-                    Some("3MF model document is too large for indexed geometry metadata".into());
-            } else {
-                entry
-                    .take(MAX_MODEL_XML_BYTES + 1)
-                    .read_to_string(&mut model_xml)
-                    .map_err(|error| error.to_string())?;
-            }
-            break;
-        }
-    }
+    let mut metadata = three_mf_geometry(&mut archive).unwrap_or_else(error_metadata);
+    metadata.filament_grams = extract_3mf_filament_grams(&mut archive);
+    metadata.three_mf = extract_3mf_details(&mut archive);
+    Ok(metadata)
+}
+
+fn three_mf_geometry<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<AssetMetadata, String> {
+    use volum_mesh::three_mf::{Mode, Model};
+    let model = Model::read(archive, Mode::Index)?;
+    let mut expansion = model.expansion();
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];
-    let mut object_count = 0_u64;
-    let mut triangle_count = 0_u64;
-    if model_xml.is_empty() && warning.is_none() {
-        warning = Some("3MF has no model document".into());
-    } else if !model_xml.is_empty() {
-        let mut reader = Reader::from_str(&model_xml);
-        reader.config_mut().trim_text(true);
-        loop {
-            match reader.read_event() {
-                Ok(Event::Start(event)) | Ok(Event::Empty(event)) => {
-                    let name = event.name();
-                    if name.as_ref().ends_with("object") {
-                        object_count += 1;
-                    }
-                    if name.as_ref().ends_with("triangle") {
-                        triangle_count += 1;
-                    }
-                    if name.as_ref().ends_with("vertex") {
-                        for attribute in event.attributes().flatten() {
-                            let axis = match attribute.key.as_ref().as_bytes().last().copied() {
-                                Some(b'x') => Some(0),
-                                Some(b'y') => Some(1),
-                                Some(b'z') => Some(2),
-                                _ => None,
-                            };
-                            if let Some(axis) = axis {
-                                if let Ok(value) = attribute.value.as_ref().parse::<f64>() {
-                                    min[axis] = min[axis].min(value);
-                                    max[axis] = max[axis].max(value);
-                                }
-                            }
-                        }
-                    }
-                }
-                Ok(Event::Eof) => break,
-                Err(error) => {
-                    warning = Some(format!("Invalid 3MF XML: {error}"));
-                    break;
-                }
-                _ => {}
+    let mut triangle_count = 0;
+    for item in model.build() {
+        expansion.visit(item, |object, transform, _| {
+            triangle_count += object.mesh.triangles.len() as u64;
+            for vertex in object.mesh.points() {
+                include_point(&mut min, &mut max, transform.apply(vertex));
             }
-        }
+            Ok(())
+        })?;
     }
-    let filament_grams = extract_3mf_filament_grams(&mut archive);
-    let three_mf = extract_3mf_details(&mut archive);
     Ok(AssetMetadata {
         dimensions_mm: dimensions(min, max),
         triangle_count: Some(triangle_count),
-        object_count: Some(object_count),
-        filament_grams,
-        three_mf,
-        warning,
+        object_count: Some(model.build().len() as u64),
         ..Default::default()
     })
 }
@@ -968,6 +904,13 @@ pub fn preview_payload(
     })
 }
 
+fn include_point(min: &mut [f64; 3], max: &mut [f64; 3], p: volum_mesh::Vec3) {
+    for (axis, coordinate) in [p.x, p.y, p.z].into_iter().enumerate() {
+        min[axis] = min[axis].min(f64::from(coordinate));
+        max[axis] = max[axis].max(f64::from(coordinate));
+    }
+}
+
 fn dimensions(min: [f64; 3], max: [f64; 3]) -> Option<[f64; 3]> {
     if min.iter().all(|value| value.is_finite()) && max.iter().all(|value| value.is_finite()) {
         Some([max[0] - min[0], max[1] - min[1], max[2] - min[2]])
@@ -1001,6 +944,50 @@ mod tests {
             .unwrap();
         let metadata = parse_obj(file.path()).unwrap();
         assert_eq!(metadata.triangle_count, Some(3));
+    }
+
+    #[test]
+    fn obj_comments_and_unused_vertices_do_not_change_the_model() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(b"v 0 0 0\nv 4 0 0\nv 4 4 0\nv 2 1 0\nv 0 4 0\nusemtl Light blue # swatch\nf -5 -4 -3 -2 -1 # notch\nv 80 80 80\n").unwrap();
+        let metadata = parse_obj(file.path()).unwrap();
+        assert_eq!(metadata.triangle_count, Some(3));
+        assert_eq!(metadata.material_names, ["Light blue"]);
+        assert_eq!(metadata.dimensions_mm, Some([4., 4., 0.]));
+        let geometry = crate::geometry::analyze_file(file.path(), "obj").unwrap();
+        assert_eq!(geometry.dimensions_mm, [4., 4., 0.]);
+        assert_eq!(geometry.surface_area, 10.);
+    }
+
+    #[test]
+    fn three_mf_index_and_viewer_follow_the_declared_assembly_in_millimeters() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut writer = zip::ZipWriter::new(file.as_file());
+        let options = zip::write::SimpleFileOptions::default();
+        writer.start_file("_rels/.rels", options).unwrap();
+        writer.write_all(br#"<Relationships><Relationship Target="/3d/print%20job.model" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>"#).unwrap();
+        writer.start_file("3D/3dmodel.model", options).unwrap();
+        writer.write_all(b"<model/>").unwrap();
+        writer.start_file("3D/Print Job.model", options).unwrap();
+        writer.write_all(br#"<model unit="centimeter" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">
+            <resources><object id="2"><components><component objectid="1" p:path="/3D/Objects/A%20&amp;%20B.model"></component></components></object></resources>
+            <build><item objectid="2"></item><item objectid="2" transform="1 0 0 0 1 0 0 0 1 5 0 0"/></build></model>"#).unwrap();
+        writer
+            .start_file("3D/Objects/A & B.model", options)
+            .unwrap();
+        writer.write_all(br#"<model unit="inch"><resources><object id="1"><mesh>
+            <vertices><vertex x="0" y="0" z="0"></vertex><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices>
+            <triangles><triangle v1="0" v2="1" v3="2"></triangle></triangles>
+            </mesh></object></resources></model>"#).unwrap();
+        writer.finish().unwrap();
+        let metadata = parse_3mf(file.path()).unwrap();
+        assert_eq!(metadata.warning, None);
+        assert_eq!(metadata.triangle_count, Some(2));
+        let size = metadata.dimensions_mm.unwrap();
+        assert!((size[0] - 75.4).abs() < 0.0001 && (size[1] - 25.4).abs() < 0.0001);
+        let payload = crate::previews::viewer_mesh(file.path(), "3mf", None).unwrap();
+        assert_eq!(u32::from_le_bytes(payload[36..40].try_into().unwrap()), 2);
+        assert!((f32::from_le_bytes(payload[24..28].try_into().unwrap()) - 75.4).abs() < 0.0001);
     }
 
     #[test]

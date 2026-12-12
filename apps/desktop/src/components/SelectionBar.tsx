@@ -2,20 +2,19 @@ import { useState } from "react";
 import { Check, CloudDownload, Heart, Layers3, Merge, Tags, X } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAppStore } from "../app/store";
-import { api, backendMode } from "../lib/tauri/api";
+import { api } from "../lib/tauri/api";
 import { t } from "../lib/i18n";
 import { useShallow } from "zustand/react/shallow";
-import { useRemoteMirror } from "../features/mirror/useRemoteMirror";
+import type { useRemoteMirror } from "../features/mirror/useRemoteMirror";
 
-export function SelectionBar() {
+export function SelectionBar({ mirror }: { mirror: ReturnType<typeof useRemoteMirror> }) {
   const queryClient = useQueryClient();
   const { selectedModelIds, clearModelSelection } = useAppStore(useShallow((state) => ({ selectedModelIds: state.selectedModelIds, clearModelSelection: state.clearModelSelection })));
-  const { data: collections = [] } = useQuery({ queryKey: ["collections"], queryFn: api.collections });
-  const { data: tags = [] } = useQuery({ queryKey: ["tags"], queryFn: api.tags });
+  const { data: collections = [] } = useQuery({ queryKey: ["collections"], queryFn: api.collections, enabled: selectedModelIds.length > 0 });
+  const { data: tags = [] } = useQuery({ queryKey: ["tags"], queryFn: api.tags, enabled: selectedModelIds.length > 0 });
   const [collectionId, setCollectionId] = useState("");
   const [tagId, setTagId] = useState("");
-  const remote = backendMode() === "remote";
-  const mirror = useRemoteMirror();
+  const remote = mirror.remote;
   if (!selectedModelIds.length) return null;
   const add = async (id: string) => {
     if (!id) return;

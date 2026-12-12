@@ -6,7 +6,8 @@ services:
     container_name: volumd
     restart: unless-stopped
     ports:
-      - "43821:43821"
+      # Use 127.0.0.1 for a reverse proxy or cloudflared on the Docker host.
+      - "${VOLUM_PUBLISH_IP:-0.0.0.0}:43821:43821"
     environment:
       VOLUM_BIND: "0.0.0.0:43821"
       # Set this to a private HTTP origin or trusted HTTPS origin clients can reach.

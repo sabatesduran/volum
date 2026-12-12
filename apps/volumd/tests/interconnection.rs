@@ -434,6 +434,22 @@ async fn desktop_and_mobile_share_one_server_library_with_a_local_desktop_copy()
     assert_eq!(report["unchanged"], 2, "{report}");
     assert_eq!(mirrored_files(&mirror).len(), 3);
 
+    // Switching to selected after a pause should keep the existing originals.
+    remote::configure_remote_mirror(None, false, None, &desktop)
+        .await
+        .unwrap();
+    remote::configure_remote_mirror(None, true, Some("selected".into()), &desktop)
+        .await
+        .unwrap();
+    let settings =
+        serde_json::to_value(remote::get_remote_mirror_settings(&desktop).await.unwrap()).unwrap();
+    assert_eq!(settings["projectIds"].as_array().unwrap().len(), 3);
+    remote::sync_remote_mirror(&desktop).await.unwrap();
+    assert_eq!(mirrored_files(&mirror).len(), 3);
+    remote::set_remote_mirror_mode("all".into(), &desktop)
+        .await
+        .unwrap();
+
     // Offline: originals stay available from the local copy.
     let mut server = server;
     server.stop();
@@ -485,6 +501,7 @@ async fn desktop_can_switch_between_local_and_server_libraries() {
     let local = status_json(remote::use_local_backend(&desktop).await.unwrap());
     assert_eq!(local["mode"], "local");
     assert_eq!(local["configured"], true);
+    assert!(remote::sync_remote_mirror(&desktop).await.is_err());
 
     let remote_again = status_json(remote::use_remote_backend(&desktop).await.unwrap());
     assert_eq!(remote_again["mode"], "remote");
@@ -538,4 +555,138 @@ async fn pairing_rejects_payloads_for_a_different_server() {
         .client_devices()
         .await
         .is_empty());
+}
+
+#[tokio::test]
+async fn selected_desktop_copy_reconciles_offline_edits_and_mobile_renames() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut server = Server::start(directory.path()).await;
+    let admin = Admin::login(&server).await;
+    let computer = desktop(&directory.path().join("desktop-data"));
+    remote::connect_remote_server(admin.pairing_payload().await, &computer)
+        .await
+        .unwrap();
+    let phone = Mobile::pair(&admin.pairing_payload().await).await;
+
+    let source = directory.path().join("wheel.stl");
+    std::fs::write(&source, test_stl("0")).unwrap();
+    let upload = desktop_upload(&computer, &source, "Wheel").await;
+    let project_id = upload["projectId"].as_str().unwrap();
+    let path = format!("/api/v1/projects/{project_id}");
+    let project: Value = phone.get(&path).await.json().await.unwrap();
+    let before: Value = phone.get("/api/v1/status").await.json().await.unwrap();
+    let request = serde_json::from_value(json!({
+        "path": path, "method": "PATCH",
+        "body": {"favorite": true, "notes": "From laptop", "ifUnmodifiedSince": project["revision"]}
+    }))
+    .unwrap();
+    remote::remote_json_request(request, &computer)
+        .await
+        .unwrap();
+    let after: Value = phone.get("/api/v1/status").await.json().await.unwrap();
+    assert_ne!(before["libraryRevision"], after["libraryRevision"]);
+    let project: Value = phone.get(&path).await.json().await.unwrap();
+    assert_eq!(project["notes"], "From laptop");
+    assert_eq!(project["favorite"], true);
+    phone.upload("Axle", "axle.stl", test_stl("4")).await;
+
+    let mirror = directory.path().join("selected");
+    remote::configure_remote_mirror(
+        Some(mirror.to_string_lossy().into()),
+        true,
+        Some("selected".into()),
+        &computer,
+    )
+    .await
+    .unwrap();
+    let select = |ids: Vec<&str>| serde_json::from_value(json!({"projectIds": ids})).unwrap();
+    remote::set_remote_mirror_selection(select(vec![project_id]), &computer)
+        .await
+        .unwrap();
+    remote::sync_remote_mirror(&computer).await.unwrap();
+    assert_eq!(mirrored_files(&mirror), [test_stl("0")]);
+
+    server.stop();
+    let file = walk(&mirror.join("Projects")).pop().unwrap();
+    std::fs::write(&file, test_stl("8")).unwrap();
+    assert!(remote::sync_remote_mirror(&computer).await.is_err());
+    assert_eq!(
+        remote::list_mirrored_assets(&computer).await.unwrap().len(),
+        1
+    );
+    let server = server.restart().await;
+    let project: Value = phone.get(&path).await.json().await.unwrap();
+    phone
+        .http
+        .patch(format!("{}{path}", server.base_url))
+        .bearer_auth(&phone.token)
+        .json(&json!({"displayName":"Rear wheel","ifUnmodifiedSince":project["revision"]}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let report =
+        serde_json::to_value(remote::sync_remote_mirror(&computer).await.unwrap()).unwrap();
+    assert_eq!(report["uploaded"], 1, "{report}");
+    assert_eq!(report["conflicts"], 0);
+    assert!(!file.exists());
+    let content = format!(
+        "/api/v1/assets/{}/content",
+        upload["assetId"].as_str().unwrap()
+    );
+    assert_eq!(
+        phone.get(&content).await.bytes().await.unwrap(),
+        test_stl("8")
+    );
+
+    // Stopping sync leaves the originals in place and never writes to the NAS.
+    remote::configure_remote_mirror(None, false, None, &computer)
+        .await
+        .unwrap();
+    assert!(remote::sync_remote_mirror(&computer).await.is_err());
+    assert_eq!(mirrored_files(&mirror), [test_stl("8")]);
+    remote::configure_remote_mirror(None, true, None, &computer)
+        .await
+        .unwrap();
+    let local = walk(&mirror.join("Projects")).pop().unwrap();
+    std::fs::write(&local, test_stl("9")).unwrap();
+    remote::set_remote_mirror_selection(select(vec![]), &computer)
+        .await
+        .unwrap();
+    let report =
+        serde_json::to_value(remote::sync_remote_mirror(&computer).await.unwrap()).unwrap();
+    assert_eq!(report["conflicts"], 1);
+    assert_eq!(mirrored_files(&mirror.join("Conflicts")), [test_stl("9")]);
+    assert!(remote::list_mirrored_assets(&computer)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        phone.get(&content).await.bytes().await.unwrap(),
+        test_stl("8")
+    );
+
+    let other = Server::start(&directory.path().join("other")).await;
+    remote::connect_remote_server(
+        Admin::login(&other).await.pairing_payload().await,
+        &computer,
+    )
+    .await
+    .unwrap();
+    let error = remote::configure_remote_mirror(
+        Some(mirror.to_string_lossy().into()),
+        true,
+        Some("all".into()),
+        &computer,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("different Volum server"), "{error}");
+    assert!(!remote::get_backend_connection(&computer)
+        .await
+        .map(status_json)
+        .unwrap()["mirrorEnabled"]
+        .as_bool()
+        .unwrap());
 }

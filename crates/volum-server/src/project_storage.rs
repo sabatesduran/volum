@@ -388,25 +388,6 @@ pub async fn create_managed_project(
     Ok(project_id)
 }
 
-pub(crate) async fn move_paths_into_managed_project(
-    name: &str,
-    file_paths: Vec<String>,
-    state: &AppState,
-) -> CommandResult<String> {
-    let _guard = state.file_operation_lock.lock().await;
-    let input = CreateManagedProjectInput {
-        name: name.to_string(),
-        file_paths,
-        asset_ids: Vec::new(),
-        transfer_mode: "move".into(),
-    };
-    validate_project_name(&input.name)?;
-    validate_source_count(input.file_paths.len())?;
-    create_managed_project_internal(&input, state)
-        .await
-        .map(|(project_id, _)| project_id)
-}
-
 pub(crate) async fn create_managed_project_internal(
     input: &CreateManagedProjectInput,
     state: &AppState,
@@ -1598,10 +1579,12 @@ async fn recover_project_sidecar(
         {
             return Err("Project sidecar ID is already owned outside this managed library".into());
         }
-        sqlx::query("UPDATE models SET folder_id = ?, storage_mode = 'managed', bundle_mode = 'manual', grouping_key = 'manual:' || id, trashed_at = NULL, trash_original_relative_path = NULL, missing_since = NULL, updated_at = ? WHERE id = ?")
+        sqlx::query("UPDATE models SET folder_id = ?, bundle_mode = 'manual', grouping_key = 'manual:' || id, trashed_at = NULL, trash_original_relative_path = NULL, missing_since = NULL, updated_at = ?
+                     WHERE id = ? AND (folder_id != ? OR bundle_mode != 'manual' OR grouping_key != 'manual:' || id OR trashed_at IS NOT NULL OR trash_original_relative_path IS NOT NULL OR missing_since IS NOT NULL)")
             .bind(&folder_id)
             .bind(now())
             .bind(&marker.project_id)
+            .bind(&folder_id)
             .execute(pool)
             .await
             .map_err(db_error)?;
@@ -1713,7 +1696,14 @@ async fn recover_project_sidecar(
             .modified()
             .map(timestamps::from_system_time)
             .unwrap_or_else(|_| Timestamp::now());
-        sqlx::query("INSERT INTO assets (id, root_id, folder_id, relative_path, filename, extension, byte_size, modified_at, parse_status, metadata_json, missing_since) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', '{}', NULL) ON CONFLICT(id) DO UPDATE SET root_id = excluded.root_id, folder_id = excluded.folder_id, relative_path = excluded.relative_path, filename = excluded.filename, extension = excluded.extension, byte_size = excluded.byte_size, modified_at = excluded.modified_at, missing_since = NULL")
+        // A sidecar establishes identity. Keep the last indexed size and mtime
+        // until the scanner has compared the file and refreshed its metadata.
+        sqlx::query("INSERT INTO assets (id, root_id, folder_id, relative_path, filename, extension, byte_size, modified_at, parse_status, metadata_json, missing_since)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', '{}', NULL)
+                     ON CONFLICT(id) DO UPDATE SET folder_id = excluded.folder_id, relative_path = excluded.relative_path,
+                         filename = excluded.filename, extension = excluded.extension, parse_status = 'pending'
+                     WHERE assets.folder_id != excluded.folder_id OR assets.relative_path != excluded.relative_path
+                         OR assets.filename != excluded.filename OR assets.extension != excluded.extension")
             .bind(&asset_id)
             .bind(root_id)
             .bind(&asset_folder_id)
@@ -1749,7 +1739,17 @@ async fn recover_project_sidecar(
             .map_err(db_error)?;
     }
     let mut transaction = pool.begin().await.map_err(db_error)?;
-    set_primary_asset(&marker.project_id, &mut transaction).await?;
+    let has_primary: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM models m JOIN model_assets ma ON ma.model_id = m.id AND ma.asset_id = m.primary_asset_id
+                       JOIN assets a ON a.id = ma.asset_id WHERE m.id = ? AND a.missing_since IS NULL)",
+    )
+    .bind(&marker.project_id)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(db_error)?;
+    if !has_primary {
+        set_primary_asset(&marker.project_id, &mut transaction).await?;
+    }
     transaction.commit().await.map_err(db_error)
 }
 
@@ -2604,12 +2604,15 @@ async fn set_primary_asset(
         .fetch_optional(&mut **transaction)
         .await
         .map_err(db_error)?;
-    sqlx::query("UPDATE models SET primary_asset_id = ? WHERE id = ?")
-        .bind(primary)
-        .bind(project_id)
-        .execute(&mut **transaction)
-        .await
-        .map_err(db_error)?;
+    sqlx::query(
+        "UPDATE models SET primary_asset_id = ? WHERE id = ? AND primary_asset_id IS NOT ?",
+    )
+    .bind(&primary)
+    .bind(project_id)
+    .bind(&primary)
+    .execute(&mut **transaction)
+    .await
+    .map_err(db_error)?;
     Ok(())
 }
 

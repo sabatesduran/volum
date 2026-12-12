@@ -1,3 +1,4 @@
+import { version as packageVersion } from "../package.json";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
@@ -11,6 +12,9 @@ import { visualCredential, visualJsonResponse, visualLocalStlEnvelope, visualMed
 import "@volum/design/tokens.css";
 import "@volum/design/primitives.css";
 import "./styles.css";
+import { installMobileBack } from "./lib/mobileBack";
+
+installMobileBack();
 
 const parameters = new URLSearchParams(window.location.search);
 const language = parameters.get("language");
@@ -22,7 +26,7 @@ const mediaRequests = new Map<string, number>();
 if (language) setLanguage(resolveLanguage(language));
 
 mockIPC((command, payload) => {
-  if (command === "plugin:app|version") return "0.3.0";
+  if (command === "plugin:app|version") return packageVersion;
   if (command === "plugin:barcode-scanner|request_permissions") return { camera: "granted" };
   if (command === "plugin:barcode-scanner|scan") return new Promise(() => undefined);
   if (command === "plugin:barcode-scanner|cancel") return undefined;
@@ -49,7 +53,7 @@ mockIPC((command, payload) => {
   throw new Error(`Unexpected visual fixture command: ${command}`);
 });
 
-markOriginVerified(visualCredential.baseUrl);
+markOriginVerified(visualCredential.baseUrl, visualCredential.serverId);
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, staleTime: Infinity } },

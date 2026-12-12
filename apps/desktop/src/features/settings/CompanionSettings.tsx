@@ -1,24 +1,37 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Camera, Check, ChevronDown, CircleAlert, Copy, ExternalLink, Globe2, KeyRound, Laptop, LoaderCircle, PencilLine, QrCode, Settings2, ShieldCheck, Smartphone, Trash2, Wifi, WifiOff } from "lucide-react";
+import { Camera, Check, ChevronDown, CircleAlert, Cloud, Copy, ExternalLink, Globe2, KeyRound, Laptop, LoaderCircle, PencilLine, QrCode, Settings2, ShieldCheck, Smartphone, Trash2, Wifi, WifiOff } from "lucide-react";
 import QRCode from "qrcode";
 import { Dialog } from "../../components/Dialog";
 import { ExperimentalBadge } from "../../components/ExperimentalBadge";
 import { formatDate } from "../../lib/format";
 import { t } from "../../lib/i18n";
 import { api } from "../../lib/tauri/api";
-import type { CompanionPairingInfo } from "../../types";
+import type { CompanionPairingInfo, CompanionStatus } from "../../types";
+
+function serverOrigin(value: string) {
+  try {
+    const url = new URL(value.trim());
+    if (!/^https?:\/\//i.test(value.trim()) || url.username || url.password || url.port === "0" || url.pathname !== "/" || url.search || url.hash) return;
+    if (url.protocol === "http:" && /^\d+\.\d+\.\d+\.\d+$/.test(url.hostname)
+      && !/^(?:10|127|192\.168|169\.254|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\./.test(url.hostname)) return;
+    return url;
+  } catch {
+    return;
+  }
+}
 
 function PairingDialog({ pairing, onClose }: { pairing: CompanionPairingInfo; onClose: () => void }) {
   const [qrUrl, setQrUrl] = useState("");
-  const [copied, setCopied] = useState(false);
+  const [qrFailed, setQrFailed] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<"idle" | "address" | "payload" | "failed" | "manual">("idle");
   const [remaining, setRemaining] = useState(0);
   const [baseUrl, setBaseUrl] = useState(pairing.baseUrl);
 
   const editedPayload = useMemo(() => {
     try {
-      const url = new URL(baseUrl.trim());
-      if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.pathname !== "/" || url.search || url.hash) return "";
+      const url = serverOrigin(baseUrl);
+      if (!url) return "";
       const payload = JSON.parse(pairing.qrPayload) as Record<string, unknown>;
       payload.baseUrl = url.origin;
       payload.transport = url.protocol === "https:" ? "https" : pairing.transport === "tailscale-http" && url.origin === pairing.baseUrl ? "tailscale-http" : "private-http";
@@ -30,52 +43,84 @@ function PairingDialog({ pairing, onClose }: { pairing: CompanionPairingInfo; on
 
   useEffect(() => {
     let cancelled = false;
-    if (!editedPayload) { setQrUrl(""); return; }
+    setQrUrl("");
+    setQrFailed(false);
+    if (!editedPayload) return;
     void QRCode.toDataURL(editedPayload, {
       width: 280,
       margin: 2,
       color: { dark: "#191916", light: "#fffefb" },
       errorCorrectionLevel: "M"
-    }).then((url) => { if (!cancelled) setQrUrl(url); });
+    }).then((url) => { if (!cancelled) setQrUrl(url); })
+      .catch(() => { if (!cancelled) setQrFailed(true); });
     return () => { cancelled = true; };
   }, [editedPayload]);
 
   useEffect(() => {
-    const update = () => setRemaining(Math.max(0, Math.ceil((Date.parse(pairing.expiresAt) - Date.now()) / 1000)));
+    if (copyStatus !== "address" && copyStatus !== "payload") return;
+    const timer = window.setTimeout(() => setCopyStatus("idle"), 1_500);
+    return () => window.clearTimeout(timer);
+  }, [copyStatus]);
+
+  useEffect(() => {
+    const expires = Date.parse(pairing.expiresAt);
+    let timer: number | undefined;
+    const update = () => {
+      window.clearTimeout(timer);
+      if (document.hidden) return;
+      const seconds = Math.max(0, Math.ceil((expires - Date.now()) / 1_000));
+      setRemaining(seconds);
+      if (seconds > 0) timer = window.setTimeout(update, 1_000);
+    };
+    document.addEventListener("visibilitychange", update);
     update();
-    const timer = window.setInterval(update, 1_000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
   }, [pairing.expiresAt]);
 
   const time = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")}`;
-  const copyAddress = async () => {
-    await navigator.clipboard.writeText(baseUrl.trim());
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1_500);
+  const copy = async (target: "address" | "payload") => {
+    try {
+      await navigator.clipboard.writeText(target === "payload" ? editedPayload : baseUrl.trim());
+      setCopyStatus(target);
+    } catch {
+      setCopyStatus(target === "payload" ? "manual" : "failed");
+    }
   };
 
   return (
     <Dialog
-      title={t("Pair Volum on mobile")}
-      subtitle={t("Open Volum on your phone and scan this code. If the first connection fails, review the address and retry.")}
+      title={t("Pair a device")}
+      subtitle={t("Scan this code on your phone or copy the pairing data to another Desktop.")}
       onClose={onClose}
       size="medium"
     >
       <div className="companion-pairing">
         <div className={`companion-pairing__code ${remaining === 0 ? "is-expired" : ""}`}>
-          {qrUrl ? <img src={qrUrl} alt={t("Companion pairing QR code")} /> : <LoaderCircle className="spin" size={28} />}
+          {!editedPayload || qrFailed ? <CircleAlert size={28} /> : qrUrl ? <img src={qrUrl} alt={t("Companion pairing QR code")} /> : <LoaderCircle className="spin" size={28} />}
           {remaining === 0 && <span>{t("Pairing code expired")}</span>}
         </div>
         <div className="companion-pairing__details">
           <div><span>{t("Desktop")}</span><strong>{pairing.serverName}</strong></div>
-          <label className="companion-pairing__address"><span>{t("Connection address")}</span><input value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} autoCapitalize="off" autoCorrect="off" /></label>
+          <label className="companion-pairing__address"><span>{t("Connection address")}</span><input value={baseUrl} onChange={(event) => { setBaseUrl(event.target.value); setCopyStatus("idle"); }} autoCapitalize="off" autoCorrect="off" /></label>
           <div><span>{t("Expires in")}</span><strong>{time}</strong></div>
         </div>
-        {!editedPayload && <div className="form-error">{t("Enter a complete HTTP or HTTPS server origin.")}</div>}
-        <button className="button button--quiet" disabled={!editedPayload} onClick={() => void copyAddress()}>
-          {copied ? <Check size={15} /> : <Copy size={15} />}
-          {t(copied ? "Copied" : "Copy address")}
-        </button>
+        {!editedPayload && <div className="form-error" role="alert">{t("Enter a complete HTTP or HTTPS server origin.")}</div>}
+        {qrFailed && <div className="form-error" role="alert">{t("Couldn’t create the QR code. Check the address and try again.")}</div>}
+        {copyStatus === "failed" && <div className="form-error" role="alert">{t("Select the address above and copy it manually.")}</div>}
+        <div className="companion-pairing__actions">
+          <button className="button button--quiet" disabled={!editedPayload} onClick={() => void copy("address")}>
+            {copyStatus === "address" ? <Check size={15} /> : <Copy size={15} />}
+            {t(copyStatus === "address" ? "Copied" : "Copy address")}
+          </button>
+          <button className="button button--primary" disabled={!editedPayload || !remaining} onClick={() => void copy("payload")}>
+            {copyStatus === "payload" ? <Check size={15} /> : <Copy size={15} />}
+            {t(copyStatus === "payload" ? "Copied" : "Copy pairing data")}
+          </button>
+        </div>
+        {copyStatus === "manual" && remaining > 0 && <textarea readOnly aria-label={t("Copy pairing data")} value={editedPayload} onFocus={(event) => event.target.select()} />}
         <p className="settings-footnote">{t("The QR code contains a one-time secret. It stops working after one successful pairing or five minutes.")}</p>
         <p className="settings-footnote"><ShieldCheck size={14} />{baseUrl.trim().startsWith("https://") ? t("HTTPS protects this connection.") : pairing.transport === "tailscale-http" && baseUrl.trim() === pairing.baseUrl ? t("Tailscale protects this private HTTP connection.") : t("Private HTTP relies on your network or VPN for encryption.")}</p>
       </div>
@@ -87,12 +132,12 @@ export function CompanionSettings() {
   const queryClient = useQueryClient();
   const [pairing, setPairing] = useState<CompanionPairingInfo>();
   const [error, setError] = useState("");
-  const [networkMode, setNetworkMode] = useState<"embedded-tailscale" | "system-tailscale" | "custom">("embedded-tailscale");
+  const [networkMode, setNetworkMode] = useState<CompanionStatus["networkMode"]>("embedded-tailscale");
   const [bindAddress, setBindAddress] = useState("");
   const [publicUrl, setPublicUrl] = useState("");
   const [tailnetHostname, setTailnetHostname] = useState("volum");
   const [tailnetAuthKey, setTailnetAuthKey] = useState("");
-  const { data: status, isLoading } = useQuery({
+  const { data: status, isLoading, error: statusError, refetch } = useQuery({
     queryKey: ["companion-status"],
     queryFn: api.companionStatus,
     refetchInterval: (query) => {
@@ -101,16 +146,19 @@ export function CompanionSettings() {
     }
   });
   const toggle = useMutation({
+    networkMode: "always",
     mutationFn: (enabled: boolean) => api.setCompanionEnabled(enabled),
     onSuccess: (next) => { queryClient.setQueryData(["companion-status"], next); setError(next.lastError ?? ""); },
     onError: (reason) => setError(reason instanceof Error ? reason.message : String(reason))
   });
   const writeToggle = useMutation({
+    networkMode: "always",
     mutationFn: (enabled: boolean) => api.setCompanionOrganizationWrites(enabled),
     onSuccess: (next) => { queryClient.setQueryData(["companion-status"], next); setError(""); },
     onError: (reason) => setError(reason instanceof Error ? reason.message : String(reason))
   });
   const photoToggle = useMutation({
+    networkMode: "always",
     mutationFn: (enabled: boolean) => api.setCompanionPhotoUploads(enabled),
     onSuccess: (next) => { queryClient.setQueryData(["companion-status"], next); setError(""); },
     onError: (reason) => setError(reason instanceof Error ? reason.message : String(reason))
@@ -129,15 +177,20 @@ export function CompanionSettings() {
   const openTailnetSignIn = (url: string) => {
     void api.openExternal(url).catch(() => setError(t("Could not open the browser. Try opening Tailscale sign-in again.")));
   };
+  const tunnel = networkMode === "cloudflare-tunnel";
+  const origin = serverOrigin(publicUrl);
   const networkMutation = useMutation({
-    mutationFn: () => api.setCompanionNetwork(networkMode, networkMode === "custom" ? bindAddress : undefined, networkMode === "custom" ? publicUrl : undefined, networkMode === "embedded-tailscale" ? tailnetHostname : undefined),
+    networkMode: "always",
+    mutationFn: () => api.setCompanionNetwork(networkMode, networkMode === "custom" ? bindAddress : undefined, networkMode === "custom" || tunnel ? publicUrl : undefined, networkMode === "embedded-tailscale" ? tailnetHostname : undefined),
     onSuccess: (next) => {
       queryClient.setQueryData(["companion-status"], next);
       setError(next.lastError ?? "");
+      if (next.tailnetAuthUrl) openTailnetSignIn(next.tailnetAuthUrl);
     },
     onError: (reason) => setError(reason instanceof Error ? reason.message : String(reason))
   });
   const tailnetSignIn = useMutation({
+    networkMode: "always",
     gcTime: 0,
     mutationFn: ({ hostname, authKey }: { hostname: string; authKey?: string }) => api.beginCompanionTailnetSignIn(hostname, authKey),
     onSuccess: (next) => {
@@ -148,13 +201,18 @@ export function CompanionSettings() {
     onError: (reason) => setError(reason instanceof Error ? reason.message : String(reason))
   });
   const tailnetSignOut = useMutation({
+    networkMode: "always",
     mutationFn: api.signOutCompanionTailnet,
     onSuccess: (next) => { queryClient.setQueryData(["companion-status"], next); setError(""); },
     onError: (reason) => setError(reason instanceof Error ? reason.message : String(reason))
   });
-  const networkBusy = toggle.isPending || networkMutation.isPending || tailnetSignIn.isPending || tailnetSignOut.isPending;
+  const networkEdited = status && (networkMode !== status.networkMode ||
+    (networkMode === "embedded-tailscale" && tailnetHostname !== (status.tailnetHostname || "volum")) ||
+    (tunnel && publicUrl !== (status.publicUrl ?? "")) ||
+    (networkMode === "custom" && (bindAddress !== (status.bindAddress ?? "") || publicUrl !== (status.publicUrl ?? ""))));
+  const networkBusy = !status || writeToggle.isPending || photoToggle.isPending || toggle.isPending || networkMutation.isPending || tailnetSignIn.isPending || tailnetSignOut.isPending;
   const canStartTailnet = status?.tailnetAvailable && (!status.enabled || status.networkMode !== "embedded-tailscale" || status.tailnetState === "signed-out" || status.tailnetState === "stopped" || status.tailnetState === "error");
-  const failure = error || status?.lastError;
+  const failure = error || (statusError instanceof Error ? statusError.message : statusError) || status?.lastError;
   const pendingSignIn = status?.tailnetState === "needs-login";
   const signInUrl = pendingSignIn ? status?.tailnetAuthUrl : undefined;
   const connecting = tailnetSignIn.isPending || status?.tailnetState === "connecting";
@@ -164,8 +222,8 @@ export function CompanionSettings() {
   } : connecting ? {
     icon: LoaderCircle, tone: "is-connecting", title: t("Connecting to Tailscale…"), detail: t("Waiting for Tailscale to assign this Desktop an address."),
   } : status?.running ? {
-    icon: Wifi, tone: "is-running", title: t("Available on your selected network"),
-    detail: t(status.transport === "https" ? "Protected by HTTPS and a Volum device token." : status.transport === "tailscale-http" ? "Protected by Tailscale and a Volum device token." : "Protected by your private network or VPN and a Volum device token."),
+    icon: Wifi, tone: "is-running", title: t(status.networkMode === "cloudflare-tunnel" ? "Local listener ready" : "Available on your selected network"),
+    detail: status.networkMode === "cloudflare-tunnel" ? t("Check the tunnel from another device before pairing.") : t(status.transport === "https" ? "Protected by HTTPS and a Volum device token." : status.transport === "tailscale-http" ? "Protected by Tailscale and a Volum device token." : "Protected by your private network or VPN and a Volum device token."),
   } : pendingSignIn ? {
     icon: ExternalLink, tone: "is-pending", title: t("Finish signing in to Tailscale"), detail: t("Approve this Desktop in your browser, then return here to pair your phone."),
   } : needsAttention ? {
@@ -175,15 +233,22 @@ export function CompanionSettings() {
   };
   const StatusIcon = connection.icon;
 
+  const [deviceBusy, setDeviceBusy] = useState(false);
   const pairDevice = async () => {
+    setDeviceBusy(true);
     setError("");
     try { setPairing(await api.createCompanionPairing()); }
     catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setDeviceBusy(false); }
   };
   const revoke = async (deviceId: string, name: string) => {
     if (!window.confirm(t("Revoke access for {name}?", { name }))) return;
-    const next = await api.revokeCompanionDevice(deviceId);
-    queryClient.setQueryData(["companion-status"], next);
+    setDeviceBusy(true); setError("");
+    try {
+      const next = await api.revokeCompanionDevice(deviceId);
+      queryClient.setQueryData(["companion-status"], next);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setDeviceBusy(false); }
   };
 
   return (
@@ -195,7 +260,7 @@ export function CompanionSettings() {
           role="switch"
           aria-label={t("Mobile access")}
           aria-checked={Boolean(status?.enabled)}
-          disabled={isLoading || networkBusy}
+          disabled={isLoading || networkBusy || deviceBusy || (!status?.enabled && (networkEdited || (status?.networkMode === "embedded-tailscale" && !status.tailnetAvailable)))}
           onClick={() => {
             if (!status?.enabled && status?.networkMode === "embedded-tailscale") tailnetSignIn.mutate({ hostname: status.tailnetHostname });
             else toggle.mutate(!status?.enabled);
@@ -205,14 +270,16 @@ export function CompanionSettings() {
       <div className={`companion-status ${connection.tone}`}>
         <span className="companion-status__icon" aria-hidden="true"><StatusIcon size={18} className={connection.tone === "is-connecting" ? "spin" : undefined} /></span>
         <div role="status"><strong>{connection.title}</strong>{connection.detail && <small>{connection.detail}</small>}{status?.running && status.baseUrl && <code>{status.baseUrl}</code>}</div>
+        {statusError && <button className="button button--quiet" onClick={() => void refetch()}>{t("Retry")}</button>}
         {signInUrl && <button className="button button--quiet" disabled={networkBusy} onClick={() => openTailnetSignIn(signInUrl)}><ExternalLink size={14} />{t("Reopen sign-in")}</button>}
       </div>
       <div className="companion-network">
-        <div className="companion-network__heading"><h3>{t("Connection network")}</h3><p>{t("Give Volum its own Tailscale address, use the system Tailscale app, or configure another private route.")}</p></div>
+        <div className="companion-network__heading"><h3>{t("Connection network")}</h3><p>{t("Choose how paired devices reach this library.")}</p></div>
         <div className="companion-network__modes" role="radiogroup" aria-label={t("Connection network")}>
           <button disabled={networkBusy || !status?.tailnetAvailable} className={networkMode === "embedded-tailscale" ? "is-active" : ""} role="radio" aria-checked={networkMode === "embedded-tailscale"} onClick={() => setNetworkMode("embedded-tailscale")}><ShieldCheck size={16} /><span><strong>{t("Tailscale")}</strong><small>{t("Built in")}</small></span></button>
           <button disabled={networkBusy} className={networkMode === "system-tailscale" ? "is-active" : ""} role="radio" aria-checked={networkMode === "system-tailscale"} onClick={() => { setNetworkMode("system-tailscale"); setTailnetAuthKey(""); }}><Wifi size={16} /><span><strong>{t("System Tailscale")}</strong><small>{t("Detect installed app")}</small></span></button>
-          <button disabled={networkBusy} className={networkMode === "custom" ? "is-active" : ""} role="radio" aria-checked={networkMode === "custom"} onClick={() => { setNetworkMode("custom"); setTailnetAuthKey(""); }}><Globe2 size={16} /><span><strong>{t("Custom")}</strong><small>{t("LAN, VPN, or HTTPS")}</small></span></button>
+          <button disabled={networkBusy} className={tunnel ? "is-active" : ""} role="radio" aria-checked={tunnel} onClick={() => { setNetworkMode("cloudflare-tunnel"); setTailnetAuthKey(""); }}><Cloud size={16} /><span><strong>Cloudflare Tunnel</strong><small>{t("Local connector")}</small></span></button>
+          <button disabled={networkBusy} className={networkMode === "custom" ? "is-active" : ""} role="radio" aria-checked={networkMode === "custom"} onClick={() => { setNetworkMode("custom"); setTailnetAuthKey(""); }}><Globe2 size={16} /><span><strong>{t("Custom")}</strong><small>{t("Direct URL, LAN or VPN")}</small></span></button>
         </div>
         {networkMode === "embedded-tailscale" && <div className="companion-network__panel">
           {!status?.tailnetAvailable && <p>{t("Embedded Tailscale is not available in this build. Use System Tailscale or Custom instead.")}</p>}
@@ -245,12 +312,21 @@ export function CompanionSettings() {
         {networkMode === "system-tailscale" && <div className="companion-network__panel">
           <p className="companion-network__hint"><Wifi size={15} />{t("Use the Tailscale app already installed and signed in on this computer.")}</p>
         </div>}
+        {tunnel && <div className="companion-network__panel companion-network__fields">
+          <label><span>{t("Local service for cloudflared")}</span><input readOnly value="http://127.0.0.1:43821" onFocus={(event) => event.target.select()} /></label>
+          <label><span>{t("Public HTTPS address")}</span><input type="url" value={publicUrl} onChange={(event) => setPublicUrl(event.target.value)} placeholder="https://volum.example.com" autoCapitalize="off" autoCorrect="off" /></label>
+          <p className="companion-network__hint"><Cloud size={15} />{t("Run cloudflared on this computer and route the public hostname to the local service. Volum does not start the tunnel.")}</p>
+          {publicUrl.trim() && origin?.protocol !== "https:" && <p className="companion-network__hint form-error" role="alert">{t("Enter an HTTPS origin without a path, query or credentials.")}</p>}
+        </div>}
         {networkMode === "custom" && <div className="companion-network__panel companion-network__fields">
           <label><span>{t("Listen on this private IP")}</span><input value={bindAddress} onChange={(event) => setBindAddress(event.target.value)} placeholder="192.168.1.20" autoCapitalize="off" autoCorrect="off" /></label>
           <label><span>{t("Address clients will use")}</span><input value={publicUrl} onChange={(event) => setPublicUrl(event.target.value)} placeholder="https://volum.example.com" autoCapitalize="off" autoCorrect="off" /></label>
           <p className="companion-network__hint"><ShieldCheck size={14} />{publicUrl.trim().startsWith("https://") ? t("HTTPS protects this connection.") : t("Private HTTP relies on your network or VPN for encryption. Public HTTP is blocked.")}</p>
         </div>}
-        <div className="companion-network__actions"><button className="button button--quiet" disabled={networkBusy || (networkMode === "embedded-tailscale" && (!status?.tailnetAvailable || !tailnetHostname.trim())) || (networkMode === "custom" && (!bindAddress.trim() || !publicUrl.trim()))} onClick={() => networkMutation.mutate()}>{networkMutation.isPending ? <LoaderCircle className="spin" size={15} /> : <Check size={15} />}{t("Save network settings")}</button></div>
+        {networkMode === "custom" && publicUrl.trim() && !origin && <p role="alert" className="form-error">{t("Enter a complete HTTP or HTTPS server origin.")}</p>}
+        <div className="companion-network__actions">
+          {networkEdited ? <span>{t("Save changes to use this network.")}</span> : networkMutation.isSuccess && !failure && <span role="status">{t("Network settings saved.")}</span>}
+          <button className="button button--quiet" disabled={networkBusy || !networkEdited || (networkMode === "embedded-tailscale" && (!status?.tailnetAvailable || !tailnetHostname.trim())) || (tunnel && origin?.protocol !== "https:") || (networkMode === "custom" && (!bindAddress.trim() || !origin))} onClick={() => networkMutation.mutate()}>{networkMutation.isPending ? <LoaderCircle className="spin" size={15} /> : <Check size={15} />}{t("Save network settings")}</button></div>
       </div>
       {status?.enabled && <div className="companion-permission">
         <span className="companion-permission__icon"><PencilLine size={17} /></span>
@@ -258,8 +334,9 @@ export function CompanionSettings() {
         <button
           className={`settings-switch ${status.organizationWrites ? "is-on" : ""}`}
           role="switch"
+          aria-label={t("Allow organization changes")}
           aria-checked={status.organizationWrites}
-          disabled={writeToggle.isPending}
+          disabled={networkBusy}
           onClick={() => writeToggle.mutate(!status.organizationWrites)}
         ><span /></button>
       </div>}
@@ -269,22 +346,23 @@ export function CompanionSettings() {
         <button
           className={`settings-switch ${status.photoUploads ? "is-on" : ""}`}
           role="switch"
+          aria-label={t("Allow photo uploads")}
           aria-checked={status.photoUploads}
-          disabled={photoToggle.isPending}
+          disabled={networkBusy}
           onClick={() => photoToggle.mutate(!status.photoUploads)}
         ><span /></button>
       </div>}
       {failure && connection.tone !== "is-error" && <div className="form-error" role="alert">{failure}</div>}
-      {status?.enabled && <div className="companion-actions"><button className="button button--primary" disabled={!status.running} onClick={() => void pairDevice()}><QrCode size={16} />{t("Pair a device")}</button><span><ShieldCheck size={14} />{t("No Volum cloud or relay")}</span></div>}
+      {status?.enabled && <div className="companion-actions"><button className="button button--primary" disabled={!status.running || networkBusy || deviceBusy || networkEdited} onClick={() => void pairDevice()}><QrCode size={16} />{t("Pair a device")}</button><span><ShieldCheck size={14} />{t(status.networkMode === "cloudflare-tunnel" ? "Via Cloudflare Tunnel" : "No Volum cloud or relay")}</span></div>}
       {status?.devices.length ? <div className="companion-devices">
         <div className="settings-subheading"><h3>{t("Paired devices")}</h3><p>{t("Revoke a device at any time. Access stops on its next request.")}</p></div>
         {status.devices.map((device) => <div className="companion-device" key={device.id}>
           <span className="companion-device__icon">{device.platform.toLowerCase().includes("desktop") ? <Laptop size={18} /> : <Smartphone size={18} />}</span>
           <div><strong>{device.name}</strong><small>{device.platform} · {device.lastSeenAt ? t("Last connected {date}", { date: formatDate(device.lastSeenAt) }) : t("Not connected yet")}</small></div>
-          <button className="icon-button" onClick={() => void revoke(device.id, device.name)} aria-label={t("Revoke {name}", { name: device.name })}><Trash2 size={15} /></button>
+          <button className="icon-button" disabled={networkBusy || deviceBusy} onClick={() => void revoke(device.id, device.name)} aria-label={t("Revoke {name}", { name: device.name })}><Trash2 size={15} /></button>
         </div>)}
       </div> : status?.enabled && <div className="companion-empty"><Smartphone size={20} /><span><strong>{t("No paired devices")}</strong><small>{t("Pair your phone to start browsing this library.")}</small></span></div>}
-      <p className="settings-footnote">{t(networkMode === "embedded-tailscale" ? "The built-in Tailscale connection listens only inside your tailnet." : networkMode === "system-tailscale" ? "System Tailscale listens only on this computer’s installed Tailscale address." : "Custom mode listens only on the private IP you choose and advertises the separate client address above.")} {t("The desktop app must be running. Public HTTP is always blocked; use HTTPS outside a private network.")}</p>
+      <p className="settings-footnote">{t(networkMode === "embedded-tailscale" ? "The built-in Tailscale connection listens only inside your tailnet." : networkMode === "system-tailscale" ? "System Tailscale listens only on this computer’s installed Tailscale address." : tunnel ? "Clients need direct API access. Browser sign-in pages from Cloudflare Access are unsupported." : "Custom mode listens only on the private IP you choose and advertises the separate client address above.")} {t("Keep Volum running. Use HTTPS outside a private network.")}</p>
       {pairing && <PairingDialog pairing={pairing} onClose={() => setPairing(undefined)} />}
     </section>
   );

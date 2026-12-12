@@ -1,0 +1,7 @@
+{
+  "description": "Lleva tu biblioteca privada de Volum al banco de trabajo. Consulta proyectos, favoritos, archivos, dimensiones, notas, colecciones y vistas 3D desde el iPhone o el iPad.\n\nVincula el dispositivo con Volum Desktop o con tu propio servidor Volum en un NAS. Conéctate mediante Tailscale, una red privada de confianza o HTTPS. Volum comprueba la identidad del servidor antes de vincular el dispositivo.\n\nExplora la biblioteca de demostración de solo lectura antes de conectarte. Guarda proyectos para consultarlos sin conexión y examina los archivos 3D compatibles en tu dispositivo. Si el servidor lo permite, puedes añadir fotos a los proyectos y subir archivos de modelos.\n\nVolum es gratuito y de código abierto. No necesitas una cuenta de Volum.",
+  "keywords": "impresión 3d,stl,3mf,step,cad,modelos,biblioteca,taller,archivos,sin conexión",
+  "marketingUrl": "https://volum.didac.dev/",
+  "promotionalText": "Tu biblioteca 3D privada, del ordenador al taller, sin cuenta de Volum, biblioteca en la nube ni relay público.",
+  "supportUrl": "https://github.com/sabatesduran/volum/issues"
+}

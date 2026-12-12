@@ -3,11 +3,13 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Box } from "lucide-react";
 import { useAppStore } from "../app/store";
 import type { ModelSummary } from "../types";
+import { NurbCard } from "../features/nurb/NurbCard";
+import type { NurbItem } from "../features/nurb/library";
 import { ModelCard } from "./ModelCard";
 import { t } from "../lib/i18n";
 
 interface ModelGridProps {
-  models: ModelSummary[];
+  models: (ModelSummary | NurbItem)[];
   loading?: boolean;
   loadingMore?: boolean;
   hasMore?: boolean;
@@ -77,7 +79,7 @@ export function ModelGrid({ models, loading = false, loadingMore = false, hasMor
           <div className="virtual-grid__loader" key={row.key} style={{ transform: `translateY(${row.start}px)`, height: rowHeight }}><span className="spin-dot" />{t(loadingMore ? "Loading more projects…" : "Scroll to load more")}</div>
         ) : (
           <div className="virtual-grid__row" key={row.key} style={{ transform: `translateY(${row.start}px)`, gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, gap }}>
-            {models.slice(row.index * columns, row.index * columns + columns).map((model) => <ModelCard key={model.id} model={model} context={context} onChanged={onChanged} trashed={trashed} availableLocally={availableLocalProjectIds?.has(model.id)} localCopyMode={localCopyMode} localCopyBusy={localCopyBusy} onToggleLocal={onToggleLocal} />)}
+            {models.slice(row.index * columns, row.index * columns + columns).map((model) => "nurb" in model ? <NurbCard key={model.id} project={model.nurb} /> : <ModelCard key={model.id} model={model} context={context} onChanged={onChanged} trashed={trashed} availableLocally={availableLocalProjectIds?.has(model.id)} localCopyMode={localCopyMode} localCopyBusy={localCopyBusy} onToggleLocal={onToggleLocal} />)}
           </div>
         ))}
       </div>

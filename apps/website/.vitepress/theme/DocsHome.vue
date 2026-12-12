@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import libraryMacbookScreenshot from "../../assets/screenshots/desktop-library-macbook-pro-m5.webp";
+import libraryScreenshot from "../../assets/screenshots/library.webp";
 import projectMacbookScreenshot from "../../assets/screenshots/desktop-project-macbook-pro-m5.webp";
 import mobileLibraryScreenshot from "../../assets/screenshots/mobile-library-iphone-17-pro-orange.webp";
 import mobileProjectScreenshot from "../../assets/screenshots/mobile-project-detail-iphone-17-pro-orange.webp";
@@ -30,8 +30,8 @@ import mobileProjectScreenshot from "../../assets/screenshots/mobile-project-det
       <figure class="docs-hero__visual">
         <div class="docs-product-frame">
           <img
-            :src="libraryMacbookScreenshot"
-            alt="Volum Desktop showing a searchable library of 3D-printing projects in a MacBook Pro"
+            :src="libraryScreenshot"
+            alt="Volum Desktop showing a searchable library of 3D-printing projects"
             fetchpriority="high"
           >
         </div>

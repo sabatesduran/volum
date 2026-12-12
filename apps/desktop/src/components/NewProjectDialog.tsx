@@ -5,7 +5,7 @@ import { Check, Copy, FileBox, FolderInput, FolderOpen, Link2, LoaderCircle, Plu
 import { useAppStore } from "../app/store";
 import { formatBytes } from "../lib/format";
 import { t } from "../lib/i18n";
-import { api, isTauri } from "../lib/tauri/api";
+import { api, backendMode, isTauri } from "../lib/tauri/api";
 import type { LibraryAssetCandidate } from "../types";
 import { Dialog } from "./Dialog";
 
@@ -15,16 +15,17 @@ const EMPTY_PROJECT_IDS: string[] = [];
 
 export function NewProjectDialog({ onClose, projectIds = EMPTY_PROJECT_IDS }: { onClose: () => void; projectIds?: string[] }) {
   const queryClient = useQueryClient();
+  const remote = backendMode() === "remote";
   const selectModel = useAppStore((state) => state.selectModel);
   const clearSelection = useAppStore((state) => state.clearModelSelection);
   const { data: managed, refetch: refetchManaged } = useQuery({ queryKey: ["managed-library"], queryFn: api.managedLibrary });
-  const { data: loadedAssets } = useQuery({ queryKey: ["library-assets"], queryFn: api.libraryAssets });
-  const assets = loadedAssets ?? EMPTY_LIBRARY_ASSETS;
+  const { data: loadedAssets } = useQuery({ queryKey: ["library-assets"], queryFn: api.libraryAssets, enabled: !remote });
+  const assets = remote ? EMPTY_LIBRARY_ASSETS : loadedAssets ?? EMPTY_LIBRARY_ASSETS;
   const suggestedAssets = useMemo(() => assets.filter((asset) => projectIds.includes(asset.projectId) && !asset.missing), [assets, projectIds]);
   const [name, setName] = useState("");
   const [filePaths, setFilePaths] = useState<string[]>([]);
   const [assetIds, setAssetIds] = useState<string[]>([]);
-  const [mode, setMode] = useState<TransferMode>("move");
+  const [mode, setMode] = useState<TransferMode>(remote ? "copy" : "move");
   const [showLibrary, setShowLibrary] = useState(projectIds.length > 0);
   const [search, setSearch] = useState("");
   const [working, setWorking] = useState(false);
@@ -74,15 +75,15 @@ export function NewProjectDialog({ onClose, projectIds = EMPTY_PROJECT_IDS }: { 
   return <Dialog title={t("New project")} subtitle={t("Create an empty project or bring several 3D files together without losing their identity.")} onClose={onClose} size="medium">
     <div className="dialog-form project-create">
       <label className="field"><span>{t("Project name")}</span><input autoFocus value={name} maxLength={160} onChange={(event) => setName(event.target.value)} placeholder={t("e.g. Modular camera mount")} /></label>
-      <div className="project-source-actions"><button className="button button--quiet" onClick={() => void chooseFiles()}><FolderOpen size={15} />{t("Choose files…")}</button><button className="button button--quiet" onClick={() => setShowLibrary((value) => !value)}><FileBox size={15} />{t("Choose from library")}</button><span>{sourceCount ? t("{count} files selected", { count: sourceCount }) : t("No files — create an empty project")}</span></div>
+      <div className="project-source-actions"><button className="button button--quiet" onClick={() => void chooseFiles()}><FolderOpen size={15} />{t("Choose files…")}</button>{!remote && <button className="button button--quiet" onClick={() => setShowLibrary((value) => !value)}><FileBox size={15} />{t("Choose from library")}</button>}<span>{sourceCount ? t("{count} files selected", { count: sourceCount }) : t("No files — create an empty project")}</span></div>
       {filePaths.length > 0 && <div className="project-file-chips">{filePaths.map((path) => <button key={path} onClick={() => setFilePaths((current) => current.filter((item) => item !== path))} title={t("Remove")}>{path.split(/[\\/]/).pop()} <span>×</span></button>)}</div>}
-      {showLibrary && <div className="project-library-picker"><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t("Search indexed files…")} /> <div>{visibleAssets.map((asset) => <label key={asset.id}><input type="checkbox" checked={assetIds.includes(asset.id)} onChange={(event) => { setAssetIds((current) => event.target.checked ? [...current, asset.id] : current.filter((id) => id !== asset.id)); if (event.target.checked && asset.storageMode === "managed") setMode("move"); }} /><span className="file-icon">{asset.extension.toUpperCase()}</span><span><strong>{asset.filename}</strong><small>{asset.projectName} · {asset.rootName} · {formatBytes(asset.byteSize)}</small></span>{assetIds.includes(asset.id) && <Check size={14} />}</label>)}</div></div>}
-      <fieldset className="transfer-options"><legend>{t("What should Volum do with the selected files?")}</legend>
+      {!remote && showLibrary && <div className="project-library-picker"><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t("Search indexed files…")} /> <div>{visibleAssets.map((asset) => <label key={asset.id}><input type="checkbox" checked={assetIds.includes(asset.id)} onChange={(event) => { setAssetIds((current) => event.target.checked ? [...current, asset.id] : current.filter((id) => id !== asset.id)); if (event.target.checked && asset.storageMode === "managed") setMode("move"); }} /><span className="file-icon">{asset.extension.toUpperCase()}</span><span><strong>{asset.filename}</strong><small>{asset.projectName} · {asset.rootName} · {formatBytes(asset.byteSize)}</small></span>{assetIds.includes(asset.id) && <Check size={14} />}</label>)}</div></div>}
+      {remote ? <p className="settings-footnote">{t("Files are uploaded to the server. Originals stay on this computer. Edit the synchronized copy to send later changes.")}</p> : <fieldset className="transfer-options"><legend>{t("What should Volum do with the selected files?")}</legend>
         <button type="button" className={mode === "move" ? "is-active is-recommended" : "is-recommended"} onClick={() => setMode("move")}><span><FolderInput size={18} /></span><strong>{t("Move into Volum")}</strong><small>{t("Recommended · one organized source of truth")}</small>{mode === "move" && <Check size={15} />}</button>
         <button type="button" className={mode === "copy" ? "is-active" : ""} onClick={() => setMode("copy")}><span><Copy size={18} /></span><strong>{t("Copy into Volum")}</strong><small>{t("Keep the originals where they are")}</small>{mode === "copy" && <Check size={15} />}</button>
         <button type="button" disabled={sourceCount === 0 || hasManagedSelection} className={mode === "link" ? "is-active" : ""} onClick={() => setMode("link")}><span><Link2 size={18} /></span><strong>{t("Keep linked")}</strong><small>{t("Leave selected files in their current folders")}</small>{mode === "link" && <Check size={15} />}</button>
-      </fieldset>
-      {mode !== "link" && <div className={`managed-destination ${managed?.root ? "is-ready" : ""}`}><span><FolderOpen size={18} /></span><div><strong>{managed?.root ? t("Managed library") : t("Managed library required")}</strong><small>{managed?.projectsPath ?? t("Choose where Volum should organize project folders.")}</small></div>{!managed?.root && <button className="button button--quiet" onClick={() => void configure()}>{t("Choose…")}</button>}</div>}
+      </fieldset>}
+      {mode !== "link" && <div className={`managed-destination ${managed?.root ? "is-ready" : ""}`}><span><FolderOpen size={18} /></span><div><strong>{managed?.root ? t("Managed library") : t("Managed library required")}</strong><small>{managed?.projectsPath ?? t(remote ? "Configure a managed library on the server first." : "Choose where Volum should organize project folders.")}</small></div>{!remote && !managed?.root && <button className="button button--quiet" onClick={() => void configure()}>{t("Choose…")}</button>}</div>}
       {error && <p className="form-error">{error}</p>}
       <div className="dialog__actions"><button className="button button--quiet" onClick={onClose}>{t("Cancel")}</button><button className="button button--primary" disabled={!name.trim() || working || (mode !== "link" && !managed?.root)} onClick={() => void create()}>{working ? <LoaderCircle className="spin" size={15} /> : <Plus size={15} />}{t(working ? "Creating project…" : "Create project")}</button></div>
     </div>

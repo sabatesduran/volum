@@ -12,11 +12,11 @@ Pairing approves one device and gives it a unique revocable token. The QR payloa
 For a Desktop host:
 
 1. Open **Settings → Mobile access**.
-2. Keep **Tailscale** and sign in, choose **System Tailscale** to use an installed Tailscale app, or choose **Custom** and enter the private listener IP plus the separate address clients will use.
-3. Enable Companion Access.
+2. [Choose a route](../desktop/companion-access) using built-in Tailscale, System Tailscale, Cloudflare Tunnel or a custom URL.
+3. Sign in with the built-in option or save your network settings and turn on **Mobile access**.
 4. Select **Pair a device**. Edit the advertised address before showing the QR code if this client must use another route.
 
-For `volumd`:
+If a NAS hosts your library, pair the phone directly with `volumd`. Generate a separate code for each device. The laptop can then be off while the phone uses the NAS.
 
 1. Open the server's `VOLUM_PUBLIC_URL` in a browser.
 2. Sign in as the administrator.
@@ -29,7 +29,7 @@ The older `VOLUM_PRINT_PAIRING=true` container-log workflow remains available as
 
 1. Connect the phone or tablet to the selected private network/VPN, or confirm the HTTPS address is reachable.
 2. Open Volum.
-3. Select **Scan desktop code**.
+3. Select **Scan pairing code**.
 4. Allow camera access when prompted.
 5. Point the camera at the host's QR code.
 6. Volum verifies the server identity and connects automatically over Tailscale or HTTPS.
@@ -37,7 +37,7 @@ The older `VOLUM_PRINT_PAIRING=true` container-log workflow remains available as
 
 Private HTTP still requires explicit confirmation that you trust the LAN or VPN to protect the connection. Public HTTP is blocked.
 
-If camera access is unavailable, choose **Enter pairing data manually** and paste the complete payload.
+If camera access is unavailable, choose **Enter pairing data manually** and paste the complete payload from **Copy pairing data**. The address by itself is insufficient.
 
 ## Confirm the connection
 
@@ -54,7 +54,7 @@ If the address later changes but the same server is available by another route, 
 
 **Revoke from the host** when a device is lost or should no longer have access. Revocation takes effect on its next request.
 
-**Unpair on mobile** to remove the local credential and server-specific caches. Unpairing on the phone does not remove the host's device record; revoke it there as well when access should end.
+**Unpair this device** removes the saved credential and attempts to clear this server’s offline content. If the connection is verified, Volum also requests revocation on the host. If you are offline or the request fails, revoke the device on the host separately.
 
 ## Pairing failures
 

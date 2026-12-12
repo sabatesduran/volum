@@ -485,6 +485,7 @@ summary:active,
 
 .docs-product-frame img {
   width: 100%;
+  border-radius: 12px;
   height: auto;
   display: block;
   filter: drop-shadow(0 34px 34px var(--volum-shadow-strong));

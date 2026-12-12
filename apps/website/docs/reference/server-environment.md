@@ -12,6 +12,7 @@ description: Reference environment variables used by volumd.
 | `VOLUM_CONFIG_DIR` | `/config` | SQLite and server configuration directory |
 | `VOLUM_LIBRARY_DIR` | `/library` | Canonical managed project library |
 | `VOLUM_BIND` | `0.0.0.0:43821` | Listener address inside the container |
+| `VOLUM_PUBLISH_IP` | `0.0.0.0` | Compose only. Host IPv4 address to publish on. Use `127.0.0.1` for a proxy running on the same host. |
 | `VOLUM_PUBLIC_URL` | Loopback-derived outside Compose | Reachable origin embedded in pairing payloads; required by the supplied Compose file |
 | `VOLUM_ORGANIZATION_WRITES` | `true` | Permit paired clients to edit organization and managed files |
 | `VOLUM_PHOTO_UPLOADS` | `true` | Permit paired clients to add project photos independently of organization edits |

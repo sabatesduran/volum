@@ -24,11 +24,11 @@ const literalKeys = Object.values(modules).flatMap((source) =>
 );
 const dynamicInterfaceKeys = [
   "Library", "Favorites", "Capture", "Collections", "Settings",
-  "project", "projects", "file", "files",
+  "project", "projects", "file", "files", "piece", "pieces", "part", "parts", "photo", "photos",
   "Remove from favorites", "Add to favorites", "Batch estimate", "Estimated cost",
   "Refreshing", "Pull to refresh",
   "ready", "pending", "failed", "printable", "source", "reference", "version",
-  "duplicate", "geometry", "manual", "3mf", "web",
+  "duplicate", "geometry", "manual", "3mf",
 ];
 const interfaceKeys = [
   ...literalKeys,

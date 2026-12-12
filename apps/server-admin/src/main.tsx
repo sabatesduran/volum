@@ -91,7 +91,7 @@ function LoginScreen({ host, onLogin }: { host: Bootstrap; onLogin: (credential:
   </main>;
 }
 
-function PairingDialog({ pairing, qrUrl, paired, purpose, copyFailed, onCopy, onClose, onRefresh }: {
+function PairingDialog({ pairing, qrUrl, paired, purpose, copyFailed, onCopy, onClose, onRefresh, refreshDevices }: {
   pairing: Pairing;
   qrUrl: string;
   paired: boolean;
@@ -100,26 +100,49 @@ function PairingDialog({ pairing, qrUrl, paired, purpose, copyFailed, onCopy, on
   onCopy: () => void;
   onClose: () => void;
   onRefresh: () => void;
+  refreshDevices: (quiet: boolean) => Promise<void>;
 }) {
   const [remaining, setRemaining] = useState(() => Math.max(0, Math.ceil((Date.parse(pairing.expiresAt) - Date.now()) / 1000)));
   useEffect(() => {
-    const update = () => setRemaining(Math.max(0, Math.ceil((Date.parse(pairing.expiresAt) - Date.now()) / 1000)));
+    if (paired) return;
+    const expires = Date.parse(pairing.expiresAt);
+    let timer: number | undefined;
+    let lastPoll = Date.now();
+    let polling = false;
+    const update = () => {
+      window.clearTimeout(timer);
+      if (document.hidden) return;
+      const now = Date.now();
+      const seconds = Math.max(0, Math.ceil((expires - now) / 1000));
+      setRemaining(seconds);
+      // Check once at expiry in case the code was used just before the deadline.
+      if (!polling && (now - lastPoll >= 3_000 || seconds === 0)) {
+        polling = true;
+        lastPoll = now;
+        void refreshDevices(true).finally(() => { polling = false; });
+      }
+      if (seconds > 0) timer = window.setTimeout(update, 1_000);
+      else document.removeEventListener("visibilitychange", update);
+    };
+    document.addEventListener("visibilitychange", update);
     update();
-    const timer = window.setInterval(update, 1000);
-    return () => window.clearInterval(timer);
-  }, [pairing.expiresAt]);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [paired, pairing.expiresAt, refreshDevices]);
   const expired = remaining <= 0;
   const minutes = Math.floor(remaining / 60);
   const seconds = String(remaining % 60).padStart(2, "0");
   return <div className="dialog-scrim" role="presentation" onClick={onClose}>
     <section className="pairing-dialog" role="dialog" aria-modal="true" aria-labelledby="pair-title" onClick={(event) => event.stopPropagation()}>
       <header><div><h2 id="pair-title">{purpose === "migration" ? "Move a Desktop library" : "Pair a device"}</h2><p>{purpose === "migration" ? "Copy this one-time code into Volum Desktop’s Move library to NAS assistant." : "Scan this code in Volum on your phone, or copy the pairing data into Volum Desktop."}</p></div><button className="icon-button" aria-label="Close" onClick={onClose}><X /></button></header>
-      {paired ? <div className="pairing-result"><span><Check /></span><h3>Device connected</h3><p>The one-time code has been consumed.</p></div> : expired ? <div className="pairing-result is-expired"><span><Clock3 /></span><h3>Code expired</h3><p>Create another one-time code to continue.</p><button className="primary-button" onClick={onRefresh}><RefreshCw />Create new code</button></div> : <>
+      {paired ? <div className="pairing-result"><span><Check /></span><h3>Device connected</h3><p>This code has been used. On Desktop, choose what to keep offline in Settings → Remote library.</p></div> : expired ? <div className="pairing-result is-expired"><span><Clock3 /></span><h3>Code expired</h3><p>Create another one-time code to continue.</p><button className="primary-button" onClick={onRefresh}><RefreshCw />Create new code</button></div> : <>
         {purpose === "device" && <div className="qr-stage">{qrUrl ? <img src={qrUrl} alt="Volum pairing QR code" /> : <LoaderCircle className="spin" />}</div>}
         <div className="pairing-meta"><span><Clock3 />Expires in {minutes}:{seconds}</span><span><ShieldCheck />Works once</span></div>
         <button className="secondary-button" onClick={onCopy}><Copy />Copy pairing data</button>
         {copyFailed && <div className="pairing-fallback"><p role="alert">This browser blocked automatic copying. Select the pairing data below and copy it manually.</p><textarea aria-label="Pairing data" readOnly rows={4} value={pairing.qrPayload} onFocus={(event) => event.currentTarget.select()} /></div>}
-        <p className="pairing-help">{purpose === "migration" ? "The NAS must not contain projects. Volum verifies the complete transfer before this server becomes canonical." : "The phone connects automatically. If that fails, it can review the server address and retry. Keep this code private until it expires."}</p>
+        <p className="pairing-help">{purpose === "migration" ? "The NAS must not contain projects. Volum verifies the complete transfer before this server becomes canonical." : "On Desktop, open Settings → Advanced → Library hosting. Choose Connect to a Volum server, then paste the data. Use a new code for each device."}</p>
       </>}
     </section>
   </div>;
@@ -179,18 +202,13 @@ function DevicesApp({ host, credential, onSignedOut }: { host: Bootstrap; creden
 
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => {
-    if (!pairing) return;
-    const timer = window.setInterval(() => void refresh(true), 3000);
-    return () => window.clearInterval(timer);
-  }, [pairing, refresh]);
-  useEffect(() => {
-    if (!pairing) { setQrUrl(""); return; }
+    if (!pairing || pairingPurpose === "migration") { setQrUrl(""); return; }
     let active = true;
     void QRCode.toDataURL(pairing.qrPayload, { width: 420, margin: 2, errorCorrectionLevel: "M" })
       .then((url) => { if (active) setQrUrl(url); })
       .catch((reason) => { if (active) setError(errorMessage(reason)); });
     return () => { active = false; };
-  }, [pairing]);
+  }, [pairing, pairingPurpose]);
   const paired = Boolean(pairing && devices.some(
     (device) => device.role !== "admin" && !pairingClientIds.includes(device.id),
   ));
@@ -237,12 +255,12 @@ function DevicesApp({ host, credential, onSignedOut }: { host: Bootstrap; creden
   return <div className="app-shell">
     <aside className="sidebar"><Brand /><nav><button className="is-active"><Smartphone />Devices</button></nav><div className="server-chip"><span><Server /></span><div><strong>{host.serverName}</strong><small>{host.secureTransport ? "HTTPS" : "Private network"}</small></div></div></aside>
     <main className="devices-page">
-      <header className="page-header"><div><h1>Trusted devices</h1><p>Pair a phone or revoke access without touching the container logs.</p></div><div className="header-actions"><button className="secondary-button" disabled={loading} onClick={() => void refresh()}><RefreshCw className={loading ? "spin" : ""} />Refresh</button><button className="primary-button" disabled={busy === "pair"} onClick={() => void beginPairing()}>{busy === "pair" ? <LoaderCircle className="spin" /> : <Plus />}Pair device</button></div></header>
+      <header className="page-header"><div><h1>Trusted devices</h1><p>Pair each phone or computer separately to share this library. Each device chooses what to keep offline.</p></div><div className="header-actions"><button className="secondary-button" disabled={loading} onClick={() => void refresh()}><RefreshCw className={loading ? "spin" : ""} />Refresh</button><button className="primary-button" disabled={busy === "pair"} onClick={() => void beginPairing()}>{busy === "pair" ? <LoaderCircle className="spin" /> : <Plus />}Pair device</button></div></header>
       {error && <div className="alert page-alert" role="alert"><CircleAlert />{error}</div>}
        <section className="device-panel" aria-labelledby="paired-devices"><header><div><h2 id="paired-devices">Paired devices</h2><p>{clients.length ? `${clients.length} phone or desktop ${clients.length === 1 ? "client" : "clients"}` : "No companion devices yet"}</p></div><span>{clients.length}</span></header>
         {loading ? <div className="panel-state"><LoaderCircle className="spin" />Loading devices</div> : clients.length ? <div className="device-list">{clients.map((device) => <article className="device-row" key={device.id}><span className="device-icon"><DeviceIcon device={device} /></span><div><strong>{device.name}{device.role === "migration" && <em>Transfer only</em>}</strong><small>{device.platform} · Paired {friendlyDate(device.pairedAt)}</small><small>Last seen {friendlyDate(device.lastSeenAt)}</small></div><button className="revoke-button" disabled={busy === device.id} onClick={() => void remove(device)}>{busy === device.id ? <LoaderCircle className="spin" /> : <Trash2 />}<span>Revoke</span></button></article>)}</div> : <div className="empty-state"><span><QrCode /></span><h3>Pair your first device</h3><p>Generate a private, one-time QR code and scan it in Volum on your phone.</p><button className="primary-button" onClick={() => void beginPairing()}><QrCode />Show pairing code</button></div>}
       </section>
-      <section className="migration-panel" aria-labelledby="desktop-migration"><span><DatabaseBackup /></span><div><h2 id="desktop-migration">Move a Desktop library here</h2><p>Generate a one-time code, then paste it into <strong>Desktop → Settings → Connection → Move this library to a NAS</strong>. The transfer is resumable and this NAS refuses to merge an existing library.</p></div><button className="secondary-button" disabled={busy === "pair"} onClick={() => void beginPairing("migration")}>{busy === "pair" ? <LoaderCircle className="spin" /> : <DatabaseBackup />}Create transfer code</button></section>
+      <section className="migration-panel" aria-labelledby="desktop-migration"><span><DatabaseBackup /></span><div><h2 id="desktop-migration">Move a Desktop library here</h2><p>Generate a one-time code, then paste it into <strong>Desktop → Settings → Advanced → Library hosting → Move this library to a NAS</strong>. The transfer is resumable and this NAS refuses to merge an existing library.</p></div><button className="secondary-button" disabled={busy === "pair"} onClick={() => void beginPairing("migration")}>{busy === "pair" ? <LoaderCircle className="spin" /> : <DatabaseBackup />}Create transfer code</button></section>
       <section className="browser-panel" aria-labelledby="administrator-browsers">
         <header><div><ShieldCheck /><span><h2 id="administrator-browsers">Administrator browsers</h2><small>{browsers.length} active {browsers.length === 1 ? "browser" : "browsers"}. Each has a separate revocable token.</small></span></div></header>
         <div className="browser-list">{browsers.map((device) => {
@@ -252,7 +270,7 @@ function DevicesApp({ host, credential, onSignedOut }: { host: Bootstrap; creden
       </section>
       <footer>Volum protocol {host.protocolVersion} · {host.publicUrl}</footer>
     </main>
-    {pairing && <PairingDialog pairing={pairing} qrUrl={qrUrl} paired={paired} purpose={pairingPurpose} copyFailed={copyFailed} onCopy={() => void copyPairing()} onClose={() => setPairing(undefined)} onRefresh={() => void beginPairing(pairingPurpose)} />}
+    {pairing && <PairingDialog pairing={pairing} qrUrl={qrUrl} paired={paired} purpose={pairingPurpose} copyFailed={copyFailed} onCopy={() => void copyPairing()} onClose={() => setPairing(undefined)} onRefresh={() => void beginPairing(pairingPurpose)} refreshDevices={refresh} />}
     {copied && <div className="toast" role="status"><Check />Pairing data copied</div>}
   </div>;
 }

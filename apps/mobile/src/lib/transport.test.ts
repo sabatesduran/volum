@@ -92,6 +92,24 @@ describe("pairing transport", () => {
     expect(pairingPayloadWithAddress(payload, "http://192.168.1.20:43821").transport).toBe("private-http");
   });
 
+  it("checks the address instead of trusting a secure label on a LAN QR code", () => {
+    for (const transport of ["https", "tailscale-http"]) {
+      for (const baseUrl of ["http://192.168.1.25", "http://100.71.example.org", "http://studio.local"]) {
+        expect(parsePairingPayload(JSON.stringify({ ...payload, transport, baseUrl })).transport).toBe("private-http");
+      }
+    }
+    expect(parsePairingPayload(JSON.stringify({ ...payload, baseUrl: "http://volum.example.ts.net" })).transport).toBe("tailscale-http");
+    for (const value of [null, { ...payload, secret: 5 }, { ...payload, expiresAt: "invalid" }, { ...payload, baseUrl: "host" }]) {
+      expect(() => parsePairingPayload(JSON.stringify(value))).toThrow(CompanionError);
+    }
+  });
+
+  it("withholds the pairing secret if the server omits its protocol range", async () => {
+    invokeMock.mockReset().mockResolvedValue({ status: 200, body: JSON.stringify({ serverId: payload.serverId }) });
+    await expect(pairWithDesktop(payload)).rejects.toThrow(/incompatible/);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+  });
+
   it("sends the pairing mutation as POST", async () => {
     vi.stubGlobal("navigator", { userAgent: "iPhone" });
     invokeMock.mockReset().mockImplementation(async (_command, args) => {
@@ -104,7 +122,8 @@ describe("pairing transport", () => {
 
     await pairWithDesktop(payload);
 
-    expect(isOriginVerified(payload.baseUrl)).toBe(true);
+    expect(isOriginVerified(payload.baseUrl, payload.serverId)).toBe(true);
+    expect(isOriginVerified(payload.baseUrl, "another-server")).toBe(false);
     expect(invokeMock).toHaveBeenNthCalledWith(2, "companion_json_request", {
       request: expect.objectContaining({
         path: "/pair",

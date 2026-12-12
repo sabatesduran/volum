@@ -21,10 +21,13 @@ use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 use walkdir::WalkDir;
 
+pub mod nurb;
+
 const SUPPORTED: &[&str] = &["stl", "3mf", "obj", "step", "stp"];
 
 #[derive(Clone)]
 struct ScanContext {
+    nurb_folders: Option<nurb::FolderIndex>,
     pool: SqlitePool,
     scans: Arc<RwLock<HashMap<String, ScanStatus>>>,
     pauses: Arc<RwLock<HashMap<String, Arc<AtomicBool>>>>,
@@ -42,6 +45,7 @@ struct DiscoveredFile {
 
 #[derive(Debug)]
 struct ExistingAsset {
+    refresh_id: Option<String>,
     byte_size: u64,
     modified_at: String,
     missing: bool,
@@ -87,6 +91,7 @@ pub async fn start(
     let pause = Arc::new(AtomicBool::new(false));
     state.pauses.write().await.insert(root_id.clone(), pause);
     let context = ScanContext {
+        nurb_folders: state.nurb_folders.clone(),
         pool: state.pool.clone(),
         scans: state.scans.clone(),
         pauses: state.pauses.clone(),
@@ -286,14 +291,17 @@ async fn scan_root(
     if managed {
         project_storage::reconcile_managed_sidecars(root_id, root_path, &context.pool).await?;
     }
-    let files = tokio::task::spawn_blocking(move || {
-        let mut files = discover(&path)?;
+    let detect_nurb = context.nurb_folders.is_some();
+    let (files, nurb_folders) = tokio::task::spawn_blocking(move || {
+        let mut discovery = detect_nurb.then(nurb::Discovery::default);
+        let mut files = discover_files(&path, discovery.as_mut())?;
         if managed {
             for file in &mut files {
                 file.relative = format!("Projects/{}", file.relative);
             }
         }
-        Ok::<Vec<DiscoveredFile>, String>(files)
+        let folders = discovery.map(|detector| detector.finish(&files));
+        Ok::<_, String>((files, folders))
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -326,7 +334,15 @@ async fn scan_root(
         .to_string();
     let mut seen = HashSet::with_capacity(files.len());
     let mut folder_cache = HashMap::new();
-    let existing_assets = sqlx::query("SELECT a.relative_path, a.byte_size, a.modified_at, a.missing_since, ma.model_id FROM assets a LEFT JOIN model_assets ma ON ma.asset_id = a.id WHERE a.root_id = ?")
+    let existing_assets = sqlx::query(
+        "SELECT a.relative_path, a.byte_size, a.modified_at, a.missing_since, ma.model_id,
+                CASE WHEN a.parse_status = 'pending' THEN a.id
+                     WHEN a.extension IN ('3mf', 'obj') AND
+                          CASE WHEN json_valid(a.metadata_json) THEN json_extract(a.metadata_json, '$.meshVersion') END IS NOT ? THEN a.id
+                END AS refresh_id
+         FROM assets a LEFT JOIN model_assets ma ON ma.asset_id = a.id WHERE a.root_id = ?",
+    )
+        .bind(geometry::ALGORITHM_VERSION)
         .bind(root_id)
         .fetch_all(&context.pool)
         .await
@@ -336,6 +352,7 @@ async fn scan_root(
             (
                 row.get::<String, _>("relative_path"),
                 ExistingAsset {
+                    refresh_id: row.get("refresh_id"),
                     byte_size: row.get::<i64, _>("byte_size").max(0) as u64,
                     modified_at: row.get("modified_at"),
                     missing: row.get::<Option<String>, _>("missing_since").is_some(),
@@ -418,26 +435,26 @@ async fn scan_root(
                 &context.pool,
             )
             .await?;
-        if should_ignore {
-            seen.insert(file.relative.clone());
-        }
         let current_path = file.relative.clone();
-        let unchanged = should_skip
-            || should_ignore
-            || asset_is_unchanged(
-                existing_assets.get(&file.relative),
-                &file,
-                managed_project_id.as_deref(),
-                managed,
-            );
-        if unchanged {
-            unchanged_files += 1;
-        }
-        if !should_skip && !should_ignore {
+        let existing = existing_assets.get(&file.relative);
+        if !should_skip {
             seen.insert(file.relative.clone());
         }
-        let result = if unchanged {
+        let result = if should_skip || should_ignore {
+            unchanged_files += 1;
             None
+        } else if asset_is_unchanged(existing, &file, managed_project_id.as_deref(), managed) {
+            if let Some(ExistingAsset {
+                refresh_id: Some(id),
+                model_id: Some(model_id),
+                ..
+            }) = existing
+            {
+                Some(refresh_metadata(id, model_id, &file, &context.pool).await)
+            } else {
+                unchanged_files += 1;
+                None
+            }
         } else {
             Some(
                 index_file(
@@ -522,6 +539,14 @@ async fn scan_root(
     .await
     .map_err(db_error)?;
     cleanup_thumbnail_cache(&context.pool, 1024 * 1024 * 1024).await?;
+    if let (Some(index), Some(folders)) = (&context.nurb_folders, nurb_folders) {
+        let mut index = index.write().await;
+        if folders.is_empty() {
+            index.remove(root_id);
+        } else {
+            index.insert(root_id.to_owned(), folders);
+        }
+    }
     let mut scans = context.scans.write().await;
     let status = scans
         .entry(root_id.to_string())
@@ -557,7 +582,15 @@ fn asset_is_unchanged(
     })
 }
 
+#[cfg(test)]
 fn discover(root: &Path) -> Result<Vec<DiscoveredFile>, String> {
+    discover_files(root, None)
+}
+
+fn discover_files(
+    root: &Path,
+    mut nurb: Option<&mut nurb::Discovery>,
+) -> Result<Vec<DiscoveredFile>, String> {
     let mut files = Vec::new();
     for entry in WalkDir::new(root)
         .follow_links(false)
@@ -580,6 +613,11 @@ fn discover(root: &Path) -> Result<Vec<DiscoveredFile>, String> {
             .and_then(|value| value.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
+        if extension == "py" {
+            if let Some(detector) = &mut nurb {
+                detector.observe(entry.path());
+            }
+        }
         if !SUPPORTED.contains(&extension.as_str()) {
             continue;
         }
@@ -680,6 +718,8 @@ pub async fn index_imported_files(
         affected_models.extend(outcome.affected_model_ids);
     }
     refresh_duplicate_hashes(pool).await?;
+    let imported = asset_ids.iter().cloned().collect();
+    refresh_geometry_fingerprints(root_id, root_path, &imported, pool).await?;
     refresh_search_many(&affected_models, pool).await?;
     Ok(asset_ids)
 }
@@ -758,6 +798,56 @@ fn ignored(path: &Path, root: &Path) -> bool {
         || name.ends_with(".tmp")
 }
 
+async fn read_metadata(
+    file: &DiscoveredFile,
+) -> Result<(Option<String>, &'static str, String), String> {
+    let parse_path = file.absolute.clone();
+    let parse_extension = file.extension.clone();
+    let parse_size = file.size;
+    let (fingerprint, metadata) = tokio::task::spawn_blocking(move || {
+        (
+            parsers::partial_fingerprint(&parse_path, parse_size).ok(),
+            parsers::parse_metadata(&parse_path, &parse_extension),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    let mut cached = serde_json::to_value(&metadata).map_err(|error| error.to_string())?;
+    if matches!(file.extension.as_str(), "3mf" | "obj") {
+        cached["meshVersion"] = geometry::ALGORITHM_VERSION.into();
+    }
+    let parse_status = if metadata.warning.is_some() {
+        "warning"
+    } else {
+        "ready"
+    };
+    Ok((fingerprint, parse_status, cached.to_string()))
+}
+
+// A recovered sidecar or an old parser revision only needs new derived data.
+// Keep the original grouping, asset role, and project title intact.
+async fn refresh_metadata(
+    asset_id: &str,
+    model_id: &str,
+    file: &DiscoveredFile,
+    pool: &SqlitePool,
+) -> Result<IndexOutcome, String> {
+    let (fingerprint, status, metadata) = read_metadata(file).await?;
+    sqlx::query("UPDATE assets SET content_hash = CASE WHEN partial_fingerprint IS ? THEN content_hash END, partial_fingerprint = ?, parse_status = ?, metadata_json = ? WHERE id = ?")
+        .bind(&fingerprint)
+        .bind(&fingerprint)
+        .bind(status)
+        .bind(metadata)
+        .bind(asset_id)
+        .execute(pool)
+        .await
+        .map_err(db_error)?;
+    Ok(IndexOutcome {
+        asset_id: asset_id.to_owned(),
+        affected_model_ids: vec![model_id.to_owned()],
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn index_file(
     root_id: &str,
@@ -789,23 +879,7 @@ async fn index_file(
         .replace(['_', '-'], " ");
     let grouping_key = normalize_grouping_key(&display_name);
     let version_key = normalize_version_key(&display_name);
-    let parse_path = file.absolute.clone();
-    let parse_extension = file.extension.clone();
-    let parse_size = file.size;
-    let (fingerprint, metadata) = tokio::task::spawn_blocking(move || {
-        (
-            parsers::partial_fingerprint(&parse_path, parse_size).ok(),
-            parsers::parse_metadata(&parse_path, &parse_extension),
-        )
-    })
-    .await
-    .map_err(|error| error.to_string())?;
-    let metadata_json = serde_json::to_string(&metadata).map_err(|error| error.to_string())?;
-    let parse_status = if metadata.warning.is_some() {
-        "warning"
-    } else {
-        "ready"
-    };
+    let (fingerprint, parse_status, metadata_json) = read_metadata(&file).await?;
     let mut transaction = pool.begin().await.map_err(db_error)?;
     let folder_id = ensure_folder(
         root_id,
@@ -958,12 +1032,14 @@ async fn index_file(
         _ => "printable",
     };
     sqlx::query("INSERT OR IGNORE INTO model_assets (model_id, asset_id, role, sort_order) VALUES (?, ?, ?, 0)").bind(&model_id).bind(&asset_id).bind(asset_role).execute(&mut *transaction).await.map_err(db_error)?;
-    sqlx::query("UPDATE model_assets SET role = ? WHERE asset_id = ?")
-        .bind(asset_role)
-        .bind(&asset_id)
-        .execute(&mut *transaction)
-        .await
-        .map_err(db_error)?;
+    if assigned_mode.as_deref() != Some("manual") {
+        sqlx::query("UPDATE model_assets SET role = ? WHERE asset_id = ?")
+            .bind(asset_role)
+            .bind(&asset_id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(db_error)?;
+    }
     let project = sqlx::query("SELECT m.bundle_mode, EXISTS (SELECT 1 FROM assets current WHERE current.id = m.primary_asset_id AND current.missing_since IS NULL) primary_available FROM models m WHERE m.id = ?")
         .bind(&model_id)
         .fetch_one(&mut *transaction)
@@ -1015,7 +1091,7 @@ async fn refresh_geometry_fingerprints(
         return Ok(());
     }
     let asset_ids = serde_json::to_string(asset_ids).map_err(|error| error.to_string())?;
-    let rows = sqlx::query("SELECT a.id, a.relative_path, a.extension, a.partial_fingerprint, a.byte_size, a.modified_at, g.source_fingerprint FROM assets a LEFT JOIN asset_geometry g ON g.asset_id = a.id WHERE a.root_id = ? AND a.missing_since IS NULL AND a.id IN (SELECT value FROM json_each(?))")
+    let rows = sqlx::query("SELECT a.id, a.relative_path, a.extension, a.partial_fingerprint, a.byte_size, a.modified_at, g.source_fingerprint, g.algorithm_version FROM assets a LEFT JOIN asset_geometry g ON g.asset_id = a.id WHERE a.root_id = ? AND a.missing_since IS NULL AND a.id IN (SELECT value FROM json_each(?))")
         .bind(root_id)
         .bind(asset_ids)
         .fetch_all(pool)
@@ -1034,6 +1110,8 @@ async fn refresh_geometry_fingerprints(
             .get::<Option<String>, _>("source_fingerprint")
             .as_deref()
             == Some(revision.as_str())
+            && row.get::<Option<String>, _>("algorithm_version").as_deref()
+                == Some(geometry::ALGORITHM_VERSION)
         {
             continue;
         }
@@ -1148,7 +1226,7 @@ async fn reconcile_missing(
         let relative = row.get::<String, _>("relative_path");
         if !seen.contains(&relative) {
             sqlx::query(
-                "UPDATE assets SET missing_since = COALESCE(missing_since, ?) WHERE id = ?",
+                "UPDATE assets SET missing_since = ? WHERE id = ? AND missing_since IS NULL",
             )
             .bind(&timestamp)
             .bind(row.get::<String, _>("id"))
@@ -1157,8 +1235,8 @@ async fn reconcile_missing(
             .map_err(db_error)?;
         }
     }
-    sqlx::query("UPDATE models SET missing_since = COALESCE(missing_since, ?) WHERE id IN (SELECT m.id FROM models m JOIN folders f ON f.id = m.folder_id WHERE f.root_id = ? AND NOT EXISTS (SELECT 1 FROM model_assets ma JOIN assets a ON a.id = ma.asset_id WHERE ma.model_id = m.id AND a.missing_since IS NULL))").bind(&timestamp).bind(root_id).execute(pool).await.map_err(db_error)?;
-    sqlx::query("UPDATE models SET missing_since = NULL WHERE id IN (SELECT ma.model_id FROM model_assets ma JOIN assets a ON a.id = ma.asset_id WHERE a.root_id = ? AND a.missing_since IS NULL)").bind(root_id).execute(pool).await.map_err(db_error)?;
+    sqlx::query("UPDATE models SET missing_since = ? WHERE missing_since IS NULL AND id IN (SELECT m.id FROM models m JOIN folders f ON f.id = m.folder_id WHERE f.root_id = ? AND NOT EXISTS (SELECT 1 FROM model_assets ma JOIN assets a ON a.id = ma.asset_id WHERE ma.model_id = m.id AND a.missing_since IS NULL))").bind(&timestamp).bind(root_id).execute(pool).await.map_err(db_error)?;
+    sqlx::query("UPDATE models SET missing_since = NULL WHERE missing_since IS NOT NULL AND id IN (SELECT ma.model_id FROM model_assets ma JOIN assets a ON a.id = ma.asset_id WHERE a.root_id = ? AND a.missing_since IS NULL)").bind(root_id).execute(pool).await.map_err(db_error)?;
     Ok(())
 }
 
@@ -1404,6 +1482,7 @@ mod tests {
                     (
                         format!("models/{index}.stl"),
                         ExistingAsset {
+                            refresh_id: None,
                             byte_size: index as u64 + 128,
                             modified_at: "2026-01-01T00:00:00Z".into(),
                             missing: false,
@@ -1480,6 +1559,7 @@ mod tests {
                 (
                     row.get::<String, _>("relative_path"),
                     ExistingAsset {
+                        refresh_id: None,
                         byte_size: row.get::<i64, _>("byte_size").max(0) as u64,
                         modified_at: row.get("modified_at"),
                         missing: row.get::<Option<String>, _>("missing_since").is_some(),
@@ -1564,6 +1644,100 @@ mod tests {
                 .unwrap();
         assert_eq!(hashes[0].1, None);
         assert!(hashes[1].1.is_some());
+    }
+
+    #[tokio::test]
+    async fn rescan_refreshes_old_mesh_metadata_without_regrouping_the_project() {
+        let data = tempfile::tempdir().unwrap();
+        let library = tempfile::tempdir().unwrap();
+        let state = AppState::initialize(data.path()).await.unwrap();
+        let timestamp = now();
+        sqlx::query("INSERT INTO library_roots (id, path, display_name, status, created_at, updated_at) VALUES ('root', ?, 'Models', 'online', ?, ?)")
+            .bind(library.path().to_string_lossy().to_string()).bind(&timestamp).bind(&timestamp).execute(&state.pool).await.unwrap();
+        let context = ScanContext {
+            nurb_folders: state.nurb_folders.clone(),
+            pool: state.pool.clone(),
+            scans: state.scans.clone(),
+            pauses: state.pauses.clone(),
+            file_operation_lock: state.file_operation_lock.clone(),
+        };
+        let scan = || scan_root("root", library.path(), "linked", &context, &None);
+        std::fs::write(
+            library.path().join("part.obj"),
+            "v 0 0 0\nv 4 0 0\nv 0 2 0\nf 1 2 3 # face\n",
+        )
+        .unwrap();
+        scan().await.unwrap();
+        sqlx::query("UPDATE models SET display_name = 'My custom title'")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE assets SET metadata_json = '{\"triangleCount\":3}'")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE asset_geometry SET algorithm_version = 'surface-v1', surface_area = 0")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        scan().await.unwrap();
+        let (name, count, area): (String, i64, f64) = sqlx::query_as(
+            "SELECT m.display_name, json_extract(a.metadata_json, '$.triangleCount'), g.surface_area
+             FROM models m JOIN assets a ON a.id = m.primary_asset_id JOIN asset_geometry g ON g.asset_id = a.id"
+        ).fetch_one(&state.pool).await.unwrap();
+        assert_eq!((name.as_str(), count, area), ("My custom title", 1, 4.));
+    }
+
+    #[tokio::test]
+    async fn managed_scans_index_recovered_files_and_detect_later_edits() {
+        let data = tempfile::tempdir().unwrap();
+        let library = tempfile::tempdir().unwrap();
+        let state = AppState::initialize(data.path()).await.unwrap();
+        let timestamp = now();
+        sqlx::query("INSERT INTO library_roots (id, path, display_name, status, root_kind, created_at, updated_at) VALUES ('root', ?, 'Models', 'online', 'managed', ?, ?)")
+            .bind(library.path().to_string_lossy().to_string()).bind(&timestamp).bind(&timestamp).execute(&state.pool).await.unwrap();
+        let context = ScanContext {
+            nurb_folders: state.nurb_folders.clone(),
+            pool: state.pool.clone(),
+            scans: state.scans.clone(),
+            pauses: state.pauses.clone(),
+            file_operation_lock: state.file_operation_lock.clone(),
+        };
+        let project_id = Uuid::new_v4().to_string();
+        let asset_id = Uuid::new_v4().to_string();
+        let project = library.path().join("Projects/Bracket");
+        std::fs::create_dir_all(project.join(".volum")).unwrap();
+        std::fs::write(project.join(".volum/project.json"), serde_json::json!({
+            "formatVersion": 1, "projectId": project_id, "name": "Bracket", "updatedAt": timestamp,
+            "files": [{"assetId": asset_id, "path": "part.obj", "role": "reference"}]
+        }).to_string()).unwrap();
+        let file = project.join("part.obj");
+        let scan = || scan_root("root", library.path(), "managed", &context, &None);
+        for width in [1, 120] {
+            std::fs::write(&file, format!("v 0 0 0\nv {width} 0 0\nv 0 2 0\nf 1 2 3\n")).unwrap();
+            scan().await.unwrap();
+            let (status, role, metadata): (String, String, String) = sqlx::query_as(
+                "SELECT a.parse_status, ma.role, a.metadata_json FROM assets a JOIN model_assets ma ON ma.asset_id = a.id WHERE a.id = ? AND ma.model_id = ?"
+            ).bind(&asset_id).bind(&project_id).fetch_one(&state.pool).await.unwrap();
+            assert_eq!(status, "ready");
+            assert_eq!(role, "reference");
+            let parsed: crate::domain::AssetMetadata = serde_json::from_str(&metadata).unwrap();
+            assert_eq!(parsed.dimensions_mm, Some([width as f64, 2., 0.]));
+            let area: f64 =
+                sqlx::query_scalar("SELECT surface_area FROM asset_geometry WHERE asset_id = ?")
+                    .bind(&asset_id)
+                    .fetch_one(&state.pool)
+                    .await
+                    .unwrap();
+            assert_eq!(area, width as f64);
+        }
+        let revision = || {
+            sqlx::query_scalar::<_, i64>("SELECT MAX(sequence) FROM sync_changes")
+                .fetch_one(&state.pool)
+        };
+        let before = revision().await.unwrap();
+        scan().await.unwrap();
+        assert_eq!(revision().await.unwrap(), before);
     }
 
     #[tokio::test]

@@ -77,6 +77,24 @@ export function photoRoomFormat(id: PhotoRoomFormatId): PhotoRoomFormat {
   return PHOTO_ROOM_FORMATS.find((format) => format.id === id) ?? PHOTO_ROOM_FORMATS[0];
 }
 
+export function photoRoomStageSize(format: PhotoRoomFormat, available: { width: number; height: number }) {
+  const scale = Math.min(available.width / format.width, available.height / format.height);
+  return { width: format.width * scale, height: format.height * scale, scale };
+}
+
+export function photoRoomGradientLine({ width, height }: PhotoRoomFormat, angle: number) {
+  // CSS angles start at twelve o'clock and increase clockwise. Project the
+  // rectangle's corners onto that axis to get the first and last color stops.
+  const radians = angle * Math.PI / 180;
+  const x = Math.sin(radians);
+  const y = -Math.cos(radians);
+  const halfLength = (Math.abs(width * x) + Math.abs(height * y)) / 2;
+  return [
+    width / 2 - x * halfLength, height / 2 - y * halfLength,
+    width / 2 + x * halfLength, height / 2 + y * halfLength,
+  ] as const;
+}
+
 export function clampPhotoRoomDocument(document: PhotoRoomDocument): PhotoRoomDocument {
   const clamp = (value: number, minimum: number, maximum: number) => Math.min(maximum, Math.max(minimum, value));
   const wrapRadians = (value: number) => {

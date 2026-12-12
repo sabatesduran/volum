@@ -13,7 +13,8 @@ const UpdateManager = lazy(() => import("./features/updates/UpdateManager").then
 
 const queryClient = new QueryClient({
   defaultOptions: {
-    queries: { staleTime: 10_000, retry: 1, refetchOnWindowFocus: false }
+    // Tauri commands, mirrored originals and private LAN servers work without internet.
+    queries: { networkMode: "always", staleTime: 10_000, retry: 1, refetchOnWindowFocus: false }
   }
 });
 

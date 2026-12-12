@@ -25,6 +25,8 @@ COPY apps/mobile/src-tauri/Cargo.toml apps/mobile/src-tauri/build.rs ./apps/mobi
 COPY apps/mobile/src-tauri/src ./apps/mobile/src-tauri/src
 COPY apps/volumd ./apps/volumd
 COPY crates/tauri-plugin-app-locale ./crates/tauri-plugin-app-locale
+COPY crates/volum-mesh ./crates/volum-mesh
+COPY crates/volum-transport ./crates/volum-transport
 COPY crates/volum-server ./crates/volum-server
 RUN cargo build --locked --release -p volumd
 

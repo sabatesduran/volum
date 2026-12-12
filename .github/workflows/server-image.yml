@@ -1,6 +1,11 @@
 name: Server image
 
 on:
+  workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        required: true
   workflow_dispatch:
   release:
     types: [published]
@@ -26,8 +31,8 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository_owner }}/volum-server
           tags: |
-            type=raw,value=latest,enable=${{ github.event_name == 'release' }}
-            type=semver,pattern={{version}},value=${{ github.event.release.tag_name }},enable=${{ github.event_name == 'release' }}
+            type=raw,value=latest,enable=${{ inputs.release_tag != '' || github.event_name == 'release' }}
+            type=semver,pattern={{version}},value=${{ inputs.release_tag || github.event.release.tag_name }},enable=${{ inputs.release_tag != '' || github.event_name == 'release' }}
             type=sha
       - uses: docker/build-push-action@v6
         with:

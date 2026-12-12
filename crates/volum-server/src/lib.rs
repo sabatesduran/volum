@@ -16,7 +16,6 @@ pub mod remote;
 pub mod state;
 pub mod timestamps;
 pub mod web_admin;
-pub mod web_sources;
 
 use sqlx::Row;
 use state::AppState;

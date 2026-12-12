@@ -58,7 +58,6 @@ export function settingsNavigation(isRemote: boolean): SettingsNavigationGroup[]
 const aliases: Record<string, SettingsSectionId> = {
   appearance: "general",
   libraries: "library",
-  "web-imports": "library",
   connection: "advanced",
   developer: "advanced",
   "mobile-access": "companion",

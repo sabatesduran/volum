@@ -126,7 +126,6 @@ A hobbyist or maker with tens, hundreds, or thousands of STL/3MF files spread ac
 - Printer control or Bambu account integration.
 - Print history and job monitoring.
 - Filament inventory or spool remaining estimates.
-- MakerWorld/Printables downloading or scraping.
 - Cloud sync, accounts, teams, or social features.
 - Editing, repairing, slicing, or converting models.
 - AI features.

@@ -1,104 +1,57 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ArrowLeft, Box, Camera, Check, ChevronDown, Clock3, CloudCheck, CloudDownload, Copy, Crosshair, ExternalLink, Eye, FileBox, FolderOpen, Globe2,
-  GitBranch, Heart, Layers3, LoaderCircle, Package, Pencil, Plus, Printer, QrCode, RotateCcw, Save, Scale, ScanSearch, Scissors, Star, Tags, Trash2, TriangleAlert, X
+  ArrowLeft, ArrowUpRight, Box, Camera, Check, ChevronDown, CloudCheck, CloudDownload, Copy, Crosshair, Ellipsis, ExternalLink, Eye, FileBox, FolderOpen,
+  GitBranch, Grid2X2, Heart, Layers3, LoaderCircle, NotebookText, Package, PanelRightClose, PanelRightOpen, Pencil, Plus, QrCode, RotateCcw, Save, ScanSearch, Scissors, Star, Tags, Trash2, TriangleAlert, X
 } from "lucide-react";
 import { save as chooseSavePath } from "@tauri-apps/plugin-dialog";
 import { useAppStore } from "../../app/store";
 import { ModelViewer, type ModelView, type ViewerGeometry, type ViewerObject } from "../../components/ModelViewer";
 import { api, backendMode, currentBackendConnection, isTauri } from "../../lib/tauri/api";
-import { formatBytes, formatCurrency, formatDate, formatDimensions, formatDuration, formatNumber, titleCase } from "../../lib/format";
+import { formatBytes, formatDate, formatDimensions, formatNumber, titleCase } from "../../lib/format";
 import { enabledSlicers, parseSlicerConfig } from "../../lib/slicers";
 import { SlicerIcon } from "../../components/SlicerIcon";
-import type { CostEstimate, Material, SlicerApplication, ThreeMfMetadata, ThreeMfPlate } from "../../types";
+import type { SlicerApplication } from "../../types";
 import { intlLocale, plural, t } from "../../lib/i18n";
 import { ProjectDocumentationSections } from "./ProjectDocumentationSections";
 import { AddProjectFilesDialog, ConsolidateProjectDialog } from "../../components/ProjectStorageDialogs";
-import { cachedObjectUrl } from "../../lib/mediaCache";
+import { usePopover } from "../../components/usePopover";
+import { InspectorSection } from "./InspectorSection";
+import { PrintSection } from "./PrintSection";
+import "./model-detail.css";
 import { ProjectQrDialog, type ProjectQrReadiness } from "./ProjectQrDialog";
+import { useNurb } from "../nurb/NurbProvider";
 import { useRemoteMirror } from "../mirror/useRemoteMirror";
 
 const DesktopPhotoRoom = lazy(() => import("../photo-room/DesktopPhotoRoom").then((module) => ({ default: module.DesktopPhotoRoom })));
 
 function OpenInSlicer({ assetId, disabled, applications, defaultId }: { assetId?: string; disabled: boolean; applications: SlicerApplication[]; defaultId?: string }) {
-  const [menuOpen, setMenuOpen] = useState(false);
-  const root = useRef<HTMLDivElement>(null);
-  const primary = applications.find((application) => application.id === defaultId) ?? applications[0];
-  useEffect(() => {
-    if (!menuOpen) return;
-    const close = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setMenuOpen(false); };
-    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") setMenuOpen(false); };
-    document.addEventListener("pointerdown", close);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => { document.removeEventListener("pointerdown", close); document.removeEventListener("keydown", closeOnEscape); };
-  }, [menuOpen]);
+  const { open, setOpen, rootRef, triggerRef, close } = usePopover();
+  const primary = applications.find(application => application.id === defaultId) ?? applications[0];
   const launch = (application?: SlicerApplication) => {
     if (assetId) void api.openAsset(assetId, application?.path);
-    setMenuOpen(false);
+    if (open) close();
   };
-  return <div className="open-slicer" ref={root}><button className="open-slicer__main" disabled={disabled} onClick={() => launch(primary)}>{primary ? <SlicerIcon application={primary} size={23} /> : <ExternalLink size={17} />}<span>{primary ? t("Open in {name}", { name: primary.name }) : t("Open in default app")}</span></button><button className="open-slicer__toggle" disabled={disabled} onClick={() => setMenuOpen((open) => !open)} aria-label={t("Choose slicer")} aria-expanded={menuOpen}><ChevronDown size={16} /></button>{menuOpen && <div className="open-slicer__menu"><div className="open-slicer__menu-label">{t("Open with")}</div>{applications.map((application) => <button key={application.id} onClick={() => launch(application)}><SlicerIcon application={application} size={25} /><span><strong>{application.name}</strong><small>{t(application.id === defaultId ? "Default slicer" : "Configured slicer")}</small></span>{application.id === defaultId && <Check size={14} />}</button>)}{applications.length > 0 && <div className="open-slicer__separator" />}<button onClick={() => launch()}><span className="open-slicer__system"><ExternalLink size={14} /></span><span><strong>{t("System default")}</strong><small>{t("Use the operating system association")}</small></span></button></div>}</div>;
-}
-
-function DetailSection({ title, icon, children, open = true }: { title: string; icon?: React.ReactNode; children: React.ReactNode; open?: boolean }) {
-  return <details className="detail-section" open={open}><summary>{icon}<span>{title}</span><ChevronDown size={16} /></summary><div className="detail-section__body">{children}</div></details>;
-}
-
-function CostCalculator({ modelId, assetId, suggestedGrams, suggestedSource = "file", estimate }: { modelId: string; assetId?: string; suggestedGrams?: number; suggestedSource?: "file" | "web"; estimate?: CostEstimate }) {
-  const queryClient = useQueryClient();
-  const { data: materials = [] } = useQuery({ queryKey: ["materials"], queryFn: api.materials });
-  const defaultMaterial = materials[0];
-  const savedEstimate = estimate && (!estimate.assetId || estimate.assetId === assetId) ? estimate : undefined;
-  const parsedGrams = suggestedGrams != null && Number.isFinite(suggestedGrams) && suggestedGrams > 0 ? suggestedGrams : undefined;
-  const [grams, setGrams] = useState("");
-  const [usageSource, setUsageSource] = useState<"file" | "web" | "manual">("manual");
-  const [quantity, setQuantity] = useState(1);
-  const [materialId, setMaterialId] = useState("");
-  const [price, setPrice] = useState(15.99);
-  const [weight, setWeight] = useState(1000);
-  const [currency, setCurrency] = useState("EUR");
-  useEffect(() => {
-    const initialGrams = savedEstimate?.plasticG ?? parsedGrams;
-    setGrams(initialGrams == null ? "" : String(Math.round(initialGrams * 100) / 100));
-    setUsageSource(savedEstimate?.source === "file" || savedEstimate?.source === "web" ? savedEstimate.source : !savedEstimate && parsedGrams != null ? suggestedSource : "manual");
-    setQuantity(savedEstimate?.quantity ?? 1);
-    if (savedEstimate?.materialId) setMaterialId(savedEstimate.materialId);
-  }, [assetId, parsedGrams, savedEstimate?.id, savedEstimate?.materialId, savedEstimate?.plasticG, savedEstimate?.quantity, savedEstimate?.source, suggestedSource]);
-  useEffect(() => {
-    const material = materials.find((item) => item.id === materialId) ?? defaultMaterial;
-    if (material) {
-      setMaterialId(material.id);
-      setPrice(material.spoolPriceMinor / 100);
-      setWeight(material.spoolWeightG);
-      setCurrency(material.currency);
-    }
-  }, [defaultMaterial, materialId, materials]);
-  const calculated = useMemo(() => {
-    const plasticG = Number(grams);
-    if (!Number.isFinite(plasticG) || plasticG <= 0) return undefined;
-    const costPerPieceMinor = plasticG / Math.max(weight, 1) * price * 100;
-    return { plasticG, costPerPieceMinor, batchCostMinor: costPerPieceMinor * quantity };
-  }, [grams, quantity, price, weight]);
-  const save = async () => {
-    if (!calculated) return;
-    await api.saveEstimate({ modelId, assetId, materialId: materialId || undefined, plasticG: calculated.plasticG, quantity, source: usageSource });
-    queryClient.invalidateQueries({ queryKey: ["model", modelId] });
-  };
-  return (
-    <div className="cost-calculator">
-      <div className="calculator-grid">
-        <label className="field field--compact"><span>{t("Plastic used")}</span><div className="input-unit"><input type="number" min="0" step=".01" value={grams} placeholder={t("Enter weight")} onChange={(event) => { setGrams(event.target.value); setUsageSource("manual"); }} /><span>g</span></div><small>{t(usageSource === "file" ? "From sliced 3MF" : usageSource === "web" ? "From the default web print profile" : grams ? "Manual value" : "Not available in this file")}</small></label>
-        <label className="field field--compact"><span>{t("Quantity")}</span><input type="number" min="1" value={quantity} onChange={(event) => setQuantity(Math.max(1, Number(event.target.value)))} /></label>
-      </div>
-      {materials.length > 0 && <label className="field field--compact"><span>{t("Material")}</span><select value={materialId || defaultMaterial?.id} onChange={(event) => setMaterialId(event.target.value)}>{materials.map((material) => <option key={material.id} value={material.id}>{material.name} · {formatCurrency(material.spoolPriceMinor, material.currency)}</option>)}</select></label>}
-      <div className="calculator-grid">
-        <label className="field field--compact"><span>{t("Spool price")}</span><div className="input-unit input-unit--prefix"><span>{currency === "EUR" ? "€" : currency === "USD" ? "$" : currency}</span><input type="number" min="0" step=".01" value={price} onChange={(event) => setPrice(Number(event.target.value))} /></div></label>
-        <label className="field field--compact"><span>{t("Spool weight")}</span><div className="input-unit"><input type="number" min="1" value={weight} onChange={(event) => setWeight(Number(event.target.value))} /><span>g</span></div></label>
-      </div>
-      <div className="cost-result"><div><span>{t("One piece")}</span><strong>{calculated ? formatCurrency(calculated.costPerPieceMinor, currency) : "—"}</strong></div><div className="cost-result__batch"><span>{t("Batch · {count}", { count: quantity })}</span><strong>{calculated ? formatCurrency(calculated.batchCostMinor, currency) : "—"}</strong></div></div>
-      <button className="button button--quiet button--full" disabled={!calculated} onClick={save}><Save size={15} /> {t("Save estimate")}</button>
-    </div>
-  );
+  return <div className="open-slicer" ref={rootRef}>
+    <button className="open-slicer__main" disabled={disabled} onClick={() => launch(primary)}>
+      {primary ? <SlicerIcon application={primary} size={21} /> : <ExternalLink size={16} />}
+      <span>{primary ? t("Open in {name}", { name: primary.name }) : t("Open in default app")}</span>
+    </button>
+    {primary && <button className="open-slicer__toggle" ref={triggerRef} disabled={disabled} onClick={() => setOpen(!open)}
+      aria-label={t("Choose slicer")} title={t("Choose slicer")} aria-expanded={open}><ChevronDown size={16} /></button>}
+    {open && <div className="open-slicer__menu">
+      <div className="open-slicer__menu-label">{t("Open with")}</div>
+      {applications.map(application => <button key={application.id} onClick={() => launch(application)}>
+        <SlicerIcon application={application} size={25} />
+        <span><strong>{application.name}</strong><small>{t(application.id === defaultId ? "Default slicer" : "Configured slicer")}</small></span>
+        {application.id === primary?.id && <Check size={14} />}
+      </button>)}
+      <div className="open-slicer__separator" />
+      <button onClick={() => launch()}><span className="open-slicer__system"><ExternalLink size={14} /></span>
+        <span><strong>{t("System default")}</strong><small>{t("Use the operating system association")}</small></span>
+      </button>
+    </div>}
+  </div>;
 }
 
 function CollectionPicker({ modelId, selected }: { modelId: string; selected: string[] }) {
@@ -119,7 +72,7 @@ function CollectionPicker({ modelId, selected }: { modelId: string; selected: st
 
 const tagColors = ["#ff5a36", "#2f8f64", "#8f6ac8", "#d59b2f", "#397aa8", "#b75276"];
 
-function TagEditor({ modelId, selected }: { modelId: string; selected: Array<{ id: string; name: string; color: string }> }) {
+function TagEditor({ modelId, selected, automaticNurb }: { modelId: string; automaticNurb: boolean; selected: Array<{ id: string; name: string; color: string }> }) {
   const queryClient = useQueryClient();
   const { data: tags = [] } = useQuery({ queryKey: ["tags"], queryFn: api.tags });
   const [name, setName] = useState("");
@@ -142,28 +95,24 @@ function TagEditor({ modelId, selected }: { modelId: string; selected: Array<{ i
     if (!selected.some((item) => item.id === tag.id)) await update([...selected.map((item) => item.id), tag.id]);
     setName("");
   };
-  return <div className="tag-editor"><div className="tag-chips">{selected.map((tag) => <button key={tag.id} style={{ "--tag-color": tag.color } as React.CSSProperties} onClick={() => toggle(tag.id)}>{tag.name}<X size={11} /></button>)}{!selected.length && <span className="quiet-copy">{t("No tags yet.")}</span>}</div><form onSubmit={create} className="tag-add"><input value={name} onChange={(event) => setName(event.target.value)} list={`tags-${modelId}`} placeholder={t("Add or create a tag…")} maxLength={40} /><datalist id={`tags-${modelId}`}>{tags.filter((tag) => !selected.some((item) => item.id === tag.id)).map((tag) => <option key={tag.id} value={tag.name} />)}</datalist><button type="submit" className="icon-button" disabled={!name.trim()} aria-label={t("Add tag")}><Plus size={15} /></button></form>{tags.some((tag) => !selected.some((item) => item.id === tag.id)) && <div className="tag-suggestions">{tags.filter((tag) => !selected.some((item) => item.id === tag.id)).slice(0, 8).map((tag) => <button key={tag.id} onClick={() => toggle(tag.id)}><span style={{ background: tag.color }} />{tag.name}</button>)}</div>}</div>;
-}
-
-function PlateThumbnail({ assetId, plate }: { assetId: string; plate: ThreeMfPlate }) {
-  const { data } = useQuery({ queryKey: ["plate-thumbnail", assetId, plate.index], queryFn: () => api.plateThumbnail(assetId, plate.index), enabled: plate.thumbnail });
-  const [source, setSource] = useState<string>();
-  useEffect(() => {
-    if (!data?.byteLength) { setSource(undefined); return; }
-    let active = true;
-    void cachedObjectUrl(`plate:${assetId}:${plate.index}`, "image/png", async () => data)
-      .then((url) => { if (active) setSource(url); });
-    return () => { active = false; };
-  }, [assetId, data, plate.index]);
-  return <div className="plate-thumbnail">{source ? <img src={source} alt={t("Plate {index}", { index: plate.index })} /> : <span><Box size={18} />{t("Plate {index}", { index: plate.index })}</span>}</div>;
-}
-
-function ThreeMfInspector({ assetId, metadata, selectedPlateIndex, onSelectPlate, onShowAll }: { assetId: string; metadata: ThreeMfMetadata; selectedPlateIndex?: number; onSelectPlate: (index: number) => void; onShowAll: () => void }) {
-  const plates = metadata.plates ?? [];
-  return <div className="three-mf-inspector"><dl className="metadata-list metadata-list--profile">{metadata.printer && <div><dt>{t("Printer")}</dt><dd>{metadata.printer}</dd></div>}{metadata.printProfile && <div><dt>{t("Profile")}</dt><dd>{metadata.printProfile}</dd></div>}{metadata.nozzleDiameterMm != null && <div><dt>{t("Nozzle")}</dt><dd>{formatNumber(metadata.nozzleDiameterMm)} mm</dd></div>}{metadata.layerHeightMm != null && <div><dt>{t("Layer height")}</dt><dd>{formatNumber(metadata.layerHeightMm)} mm</dd></div>}{metadata.slicer && <div><dt>{t("Created with")}</dt><dd>{metadata.slicer}{metadata.slicerVersion ? ` · ${metadata.slicerVersion}` : ""}</dd></div>}</dl>{plates.length > 0 ? <div className="plate-list"><button type="button" className={`plate-card plate-card--all ${selectedPlateIndex == null ? "is-active" : ""}`} onClick={onShowAll}><span className="plate-thumbnail plate-thumbnail--all"><Box size={20} /></span><span className="plate-card__copy"><span className="plate-card__title"><strong>{t("All plates")}</strong><span>{plural(plates.length, "{count} plate", "{count} plates")}</span></span><p>{t("Show the complete 3MF project")}</p></span></button>{plates.map((plate) => { const objectNames = plate.objectNames ?? []; return <button type="button" className={`plate-card ${selectedPlateIndex === plate.index ? "is-active" : ""}`} key={plate.index} onClick={() => onSelectPlate(plate.index)}><PlateThumbnail assetId={assetId} plate={plate} /><div className="plate-card__copy"><div className="plate-card__title"><strong>{t("Plate {index}", { index: plate.index })}</strong><span>{plural(plate.objectCount, "{count} object", "{count} objects")}</span></div>{objectNames.length > 0 && <p>{objectNames.slice(0, 3).join(" · ")}{objectNames.length > 3 ? ` +${objectNames.length - 3}` : ""}</p>}<div className="plate-facts">{plate.printTimeSeconds != null && <span><Clock3 size={11} />{formatDuration(plate.printTimeSeconds)}</span>}{plate.filamentGrams != null && <span><Scale size={11} />{formatNumber(plate.filamentGrams, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} g</span>}{(plate.materialNames ?? []).map((material) => <span key={material}>{material}</span>)}{plate.bedType && <span>{plate.bedType}</span>}</div></div></button>; })}</div> : <p className="quiet-copy">{t("This 3MF contains a model but no plate definitions.")}</p>}</div>;
+  const suggestions = tags.filter(tag => !selected.some(item => item.id === tag.id));
+  return <div className="tag-editor">
+    <div className="tag-chips">
+      {automaticNurb && <span className="nurb-badge">Nurb</span>}
+      {selected.map(tag => <button key={tag.id} style={{ "--tag-color": tag.color } as React.CSSProperties} onClick={() => toggle(tag.id)}>{tag.name}<X size={11} /></button>)}
+      {!automaticNurb && !selected.length && <span className="quiet-copy">{t("No tags yet.")}</span>}
+    </div>
+    <form onSubmit={create} className="tag-add">
+      <input value={name} onChange={(event) => setName(event.target.value)} list={`tags-${modelId}`} placeholder={t("Add or create a tag…")} maxLength={40} />
+      <datalist id={`tags-${modelId}`}>{suggestions.map(tag => <option key={tag.id} value={tag.name} />)}</datalist>
+      <button type="submit" className="icon-button" disabled={!name.trim()} aria-label={t("Add tag")}><Plus size={15} /></button>
+    </form>
+    {suggestions.length > 0 && <div className="tag-suggestions">{suggestions.slice(0, 8).map(tag => <button key={tag.id} onClick={() => toggle(tag.id)}><span style={{ background: tag.color }} />{tag.name}</button>)}</div>}
+  </div>;
 }
 
 export function ModelDetailView({ modelId }: { modelId: string }) {
+  const nurb = useNurb().byModel.get(modelId);
   const queryClient = useQueryClient();
   const selectModel = useAppStore((state) => state.selectModel);
   const remote = backendMode() === "remote";
@@ -203,14 +152,18 @@ export function ModelDetailView({ modelId }: { modelId: string }) {
   const [activeAssetId, setActiveAssetId] = useState<string>();
   const [resetSignal, setResetSignal] = useState(0);
   const [cameraView, setCameraView] = useState<ModelView>("iso");
-  const [activePlateIndex, setActivePlateIndex] = useState<number>();
+  const [plateChoice, setPlateChoice] = useState<{ assetId: string; index?: number }>();
   const [viewerGeometry, setViewerGeometry] = useState<ViewerGeometry>();
   const [viewerObjects, setViewerObjects] = useState<ViewerObject[]>([]);
   const [selectedObjectId, setSelectedObjectId] = useState<number>();
   const [isolatedObjectId, setIsolatedObjectId] = useState<number>();
   const [focusObjectId, setFocusObjectId] = useState<number>();
   const [focusSignal, setFocusSignal] = useState(0);
-  const [objectsOpen, setObjectsOpen] = useState(false);
+  const { open: objectsOpen, setOpen: setObjectsOpen, rootRef: objectsRoot, triggerRef: objectsTrigger } = usePopover();
+  const actions = usePopover();
+  const [inspectorHidden, setInspectorHidden] = useState(false);
+  const [hideBuildPlate, setHideBuildPlate] = useState(false);
+  const bedLabel = hideBuildPlate ? t("Show print bed") : t("Hide print bed");
   const [previewError, setPreviewError] = useState("");
   const [notes, setNotes] = useState("");
   const [splitAssetIds, setSplitAssetIds] = useState<string[]>([]);
@@ -222,28 +175,30 @@ export function ModelDetailView({ modelId }: { modelId: string }) {
   useEffect(() => {
     if (model) {
       setActiveAssetId(model.primaryAssetId ?? model.assets[0]?.id);
-      setNotes(model.notes);
       setSplitAssetIds([]);
     }
-  }, [model]);
-  const activeAsset = model?.assets.find((asset) => asset.id === activeAssetId) ?? model?.assets[0];
+  }, [model?.id, model?.primaryAssetId]);
+  useEffect(() => setNotes(model?.notes ?? ""), [model?.id, model?.notes]);
+  const activeAsset = model?.assets.find((asset) => asset.id === (activeAssetId ?? model.primaryAssetId)) ?? model?.assets[0];
   const viewerPlates = activeAsset?.metadata.threeMf?.plates ?? [];
+  // An explicit choice of "all" differs from the initial single-plate preview.
+  const validChoice = plateChoice && plateChoice.assetId === activeAsset?.id &&
+    (plateChoice.index == null || viewerPlates.some(plate => plate.index === plateChoice.index));
+  const activePlateIndex = viewerPlates.length < 2 ? undefined : validChoice
+    ? plateChoice.index
+    : viewerPlates.find(plate => plate.objectCount > 0)?.index ?? viewerPlates[0].index;
+  const setActivePlateIndex = (index?: number) => {
+    if (activeAsset) setPlateChoice({ assetId: activeAsset.id, index });
+  };
   useEffect(() => {
     setViewerGeometry(undefined);
+    setPreviewError("");
     setViewerObjects([]);
     setSelectedObjectId(undefined);
     setIsolatedObjectId(undefined);
     setFocusObjectId(undefined);
     setObjectsOpen(false);
-    setActivePlateIndex(viewerPlates.length > 1 ? (viewerPlates.find((plate) => plate.objectCount > 0)?.index ?? viewerPlates[0]?.index) : undefined);
-  }, [activeAsset?.id]);
-  useEffect(() => {
-    setViewerObjects([]);
-    setSelectedObjectId(undefined);
-    setIsolatedObjectId(undefined);
-    setFocusObjectId(undefined);
-    setObjectsOpen(false);
-  }, [activePlateIndex]);
+  }, [activeAsset?.id, activePlateIndex, setObjectsOpen]);
   const selectedObject = viewerObjects.find((object) => object.id === selectedObjectId);
   const selectObject = (objectId?: number) => {
     if (!objectId) {
@@ -273,9 +228,17 @@ export function ModelDetailView({ modelId }: { modelId: string }) {
     setFocusObjectId(undefined);
     setResetSignal((value) => value + 1);
   };
-  const fileFilamentGrams = activeAsset?.metadata.filamentGrams;
-  const suggestedFilamentGrams = fileFilamentGrams ?? model?.webSource?.filamentGrams;
-  const suggestedFilamentSource = fileFilamentGrams != null ? "file" : "web";
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || addingFiles || consolidating || projectQrOpen) return;
+      if (photoRoomOpen) setPhotoRoomOpen(false);
+      else if (selectedObjectId) selectObject(undefined);
+      else if (inspectorHidden) setInspectorHidden(false);
+      else selectModel();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [addingFiles, consolidating, projectQrOpen, photoRoomOpen, selectedObjectId, isolatedObjectId, inspectorHidden, selectModel]);
   const favorite = useMutation({ mutationFn: () => api.toggleFavorite(modelId), onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["model", modelId] }); queryClient.invalidateQueries({ queryKey: ["models"] }); } });
   const refreshProject = async () => {
     await Promise.all([queryClient.invalidateQueries({ queryKey: ["model"] }), queryClient.invalidateQueries({ queryKey: ["models"] }), queryClient.invalidateQueries({ queryKey: ["related-models"] }), queryClient.invalidateQueries({ queryKey: ["duplicate-groups"] })]);
@@ -319,76 +282,137 @@ export function ModelDetailView({ modelId }: { modelId: string }) {
   if (isLoading) return <div className="detail-loading"><LoaderCircle className="spin" /><span>{t("Preparing project…")}</span></div>;
   if (error || !model) return <div className="empty-state"><TriangleAlert /><h2>{t("Couldn’t open this project")}</h2><p>{error instanceof Error ? error.message : t("The project may have moved.")}</p><button className="button" onClick={() => selectModel()}>{t("Back to library")}</button></div>;
 
+  const automaticNurb = Boolean(nurb) && !model.tags.some(tag => tag.name.toLowerCase() === "nurb");
+  const tagCount = model.tags.length + Number(automaticNurb);
+  const canAddFiles = !remote || model.storageMode === "managed";
+  const location = [model.rootName, model.relativeFolder].filter(Boolean).join(" / ");
+  const metadata = activeAsset?.metadata;
+  const profile = metadata?.threeMf;
+  const triangles = activePlateIndex != null ? viewerGeometry?.triangleCount : metadata?.triangleCount || viewerGeometry?.triangleCount;
+  const dimensions = activePlateIndex != null ? viewerGeometry?.dimensionsMm : metadata?.dimensionsMm ?? viewerGeometry?.dimensionsMm ?? model.dimensionsMm;
+  const inspectorLabel = inspectorHidden ? t("Show project details") : t("Hide project details");
   return (
-    <div className="model-detail">
+    <div className={`model-detail${inspectorHidden ? " model-detail--focus" : ""}`}>
       <section className="model-detail__stage">
         <div className="detail-toolbar">
-          <button className="button button--floating" onClick={() => selectModel()}><ArrowLeft size={17} /> {t("Back")}</button>
+          <button className="button button--floating" onClick={() => selectModel()}><ArrowLeft size={17} /> {t("Go back")}</button>
             <div className="detail-toolbar__right detail-toolbar__actions">
               <button className="button button--floating button--icon" disabled={!activeAsset} onClick={() => setPhotoRoomOpen(true)} aria-label={t("Open Photo Room")} title={t("Open Photo Room")}><Camera size={16} /></button>
               <button className="button button--floating button--icon" disabled={!remote && companion.isLoading} onClick={() => setProjectQrOpen(true)} aria-label={t("Open on phone")} title={t("Open on phone")}><QrCode size={16} /></button>
              <button className={`button button--floating button--icon ${model.favorite ? "is-favorite" : ""}`} onClick={() => favorite.mutate()} aria-label={t("Favorite")} title={t("Favorite")}><Heart size={17} fill={model.favorite ? "currentColor" : "none"} /></button>
-           </div>
+              <button className="button button--floating button--icon inspector-toggle" aria-label={inspectorLabel} title={inspectorLabel}
+                aria-controls="project-inspector" aria-expanded={!inspectorHidden} onClick={() => setInspectorHidden(hidden => !hidden)}>
+                {inspectorHidden ? <PanelRightOpen /> : <PanelRightClose />}
+              </button>
+            </div>
         </div>
         <div className="viewer-wrap">
-          <ModelViewer assetId={activeAsset?.id} extension={activeAsset?.extension ?? model.primaryExtension} modelId={model.id} plateIndex={activePlateIndex} revision={activeAsset?.modifiedAt} resetSignal={resetSignal} view={cameraView} selectedObjectId={selectedObjectId} isolatedObjectId={isolatedObjectId} focusObjectId={focusObjectId} focusSignal={focusSignal} onObjectSelect={selectObject} onObjects={setViewerObjects} onError={setPreviewError} onGeometry={setViewerGeometry} />
+          {activeAsset ? <ModelViewer hideBuildPlate={hideBuildPlate} assetId={activeAsset?.id} extension={activeAsset?.extension ?? model.primaryExtension} modelId={model.id} plateIndex={activePlateIndex} revision={activeAsset?.modifiedAt} resetSignal={resetSignal} view={cameraView} selectedObjectId={selectedObjectId} isolatedObjectId={isolatedObjectId} focusObjectId={focusObjectId} focusSignal={focusSignal} onObjectSelect={selectObject} onObjects={setViewerObjects} onError={setPreviewError} onGeometry={setViewerGeometry} />
+            : <div className="viewer-loading"><Box size={18} />{t("Empty project")}</div>}
           {previewError && <div className="viewer-error"><TriangleAlert size={15} />{previewError}</div>}
-          {viewerObjects.length > 0 && <div className="viewer-object-menu">
-            <button type="button" className="viewer-object-menu__toggle" aria-expanded={objectsOpen} onClick={() => setObjectsOpen((open) => !open)}><Layers3 size={15} />{plural(viewerObjects.length, "{count} object", "{count} objects")}<ChevronDown size={13} /></button>
+          {viewerObjects.length > 1 && <div className="viewer-object-menu" ref={objectsRoot}>
+            <button type="button" className="viewer-object-menu__toggle" ref={objectsTrigger} aria-expanded={objectsOpen} onClick={() => setObjectsOpen((open) => !open)}><Layers3 size={15} />{plural(viewerObjects.length, "{count} object", "{count} objects")}<ChevronDown size={13} /></button>
             {objectsOpen && <div className="viewer-object-menu__list">{viewerObjects.map((object) => <button type="button" key={object.id} className={selectedObjectId === object.id ? "is-selected" : ""} onClick={() => { selectObject(object.id); setObjectsOpen(false); }}><Box size={15} /><span><strong>{object.name || t("Object {number}", { number: object.id })}</strong><small>{object.dimensions.map((value) => `${formatNumber(value)} mm`).join(" × ")}</small></span>{selectedObjectId === object.id && <Check size={13} />}</button>)}</div>}
           </div>}
           {selectedObject && <section className="viewer-object-inspector" aria-label={t("Selected object details")}>
             <header><div><span>{t("OBJECT {current} OF {count}", { current: selectedObject.id, count: viewerObjects.length })}</span><strong>{selectedObject.name || t("Object {number}", { number: selectedObject.id })}</strong></div><button type="button" aria-label={t("Clear object selection")} onClick={() => selectObject(undefined)}><X size={14} /></button></header>
             <div className="viewer-object-inspector__metrics"><div><span>{t("X · WIDTH")}</span><strong>{formatNumber(selectedObject.dimensions[0])} mm</strong></div><div><span>{t("Y · DEPTH")}</span><strong>{formatNumber(selectedObject.dimensions[1])} mm</strong></div><div><span>{t("Z · HEIGHT")}</span><strong>{formatNumber(selectedObject.dimensions[2])} mm</strong></div></div>
             <p>{t("{triangles} triangles · Base Z {z} mm", { triangles: formatNumber(selectedObject.triangleCount), z: formatNumber(selectedObject.bounds[2]) })}</p>
-            <div className="viewer-object-inspector__actions"><button type="button" onClick={() => focusObject(selectedObject.id)}><Crosshair size={14} />{t("Fit to view")}</button>{isolatedObjectId ? <button type="button" className="is-primary" onClick={showAllObjects}><Layers3 size={14} />{t("Show all")}</button> : <button type="button" className="is-primary" onClick={() => isolateObject(selectedObject.id)}><Eye size={14} />{t("Inspect alone")}</button>}</div>
+            <div className="viewer-object-inspector__actions"><button type="button" onClick={() => focusObject(selectedObject.id)}><Crosshair size={14} />{t("Fit to view")}</button>{viewerObjects.length > 1 && (isolatedObjectId ? <button type="button" className="is-primary" onClick={showAllObjects}><Layers3 size={14} />{t("Show all")}</button> : <button type="button" className="is-primary" onClick={() => isolateObject(selectedObject.id)}><Eye size={14} />{t("Inspect alone")}</button>)}</div>
           </section>}
-          <div className="viewer-control-dock">
+          {activeAsset && <div className="viewer-control-dock">
             {viewerPlates.length > 1 && <label className="viewer-plate-select"><Box size={14} /><select value={activePlateIndex ?? ""} onChange={(event) => setActivePlateIndex(event.target.value ? Number(event.target.value) : undefined)} aria-label={t("3MF plate")}><option value="">{t("All plates")}</option>{viewerPlates.map((plate) => <option key={plate.index} value={plate.index}>{t("Plate {index}", { index: plate.index })}</option>)}</select></label>}
-            <div className="viewer-view-controls" role="group" aria-label={t("Model view")}>{(["iso", "front", "side", "top"] as ModelView[]).map((view) => <button type="button" key={view} className={cameraView === view ? "is-active" : ""} onClick={() => setCameraView(view)}>{t(view === "iso" ? "Isometric" : view === "front" ? "Front" : view === "side" ? "Side" : "Top")}</button>)}</div>
+            {viewerGeometry?.hasBuildPlate && <button className="viewer-bed-button" aria-pressed={!hideBuildPlate}
+              title={bedLabel} aria-label={bedLabel} onClick={() => setHideBuildPlate(hidden => !hidden)}>
+              <Grid2X2 size={16} />
+            </button>}
+            <div className="viewer-view-controls" role="group" aria-label={t("Model view")}>{(["iso", "front", "side", "top"] as ModelView[]).map((view) => <button type="button" key={view} className={cameraView === view ? "is-active" : ""} aria-pressed={cameraView === view} onClick={() => { setCameraView(view); setResetSignal(value => value + 1); }}>{t(view === "iso" ? "Isometric" : view === "front" ? "Front" : view === "side" ? "Side" : "Top")}</button>)}</div>
             <button type="button" className="viewer-reset-button" onClick={() => { setCameraView("iso"); setResetSignal((value) => value + 1); }} aria-label={t("Reset view")} title={t("Reset view")}><RotateCcw size={15} /></button>
-          </div>
+          </div>}
         </div>
-        {model.assets.length > 1 && <div className="variant-strip">{model.assets.map((asset) => <button className={asset.id === activeAsset?.id ? "is-active" : ""} key={asset.id} onClick={() => { setActiveAssetId(asset.id); setPreviewError(""); }}><FileBox size={16} /><span>{asset.extension.toUpperCase()}</span></button>)}</div>}
+        {model.assets.length > 1 && <div className="variant-strip">{model.assets.map((asset) => <button className={asset.id === activeAsset?.id ? "is-active" : ""} key={asset.id} title={asset.filename} aria-label={asset.filename} aria-pressed={asset.id === activeAsset?.id} onClick={() => { setActiveAssetId(asset.id); setPreviewError(""); }}><FileBox size={16} /><span>{asset.extension.toUpperCase()}</span></button>)}</div>}
       </section>
-      <aside className="model-detail__inspector">
+      <aside id="project-inspector" className="model-detail__inspector" hidden={inspectorHidden}>
         <header className="inspector-header">
-           <div className="eyebrow">{model.assetCount ? t("{format} project · {count} files", { format: model.primaryExtension.toUpperCase(), count: model.assetCount }) : t("Empty project")}</div>
-           <div className="inspector-title"><h1>{model.displayName}</h1><button className="icon-button icon-button--tiny" onClick={() => void renameProject()} aria-label={t("Rename project")} title={t("Rename project")}><Pencil size={14} /></button></div>
-          <button className="breadcrumb-button" onClick={() => { useAppStore.getState().selectFolder(model.folderId); }}><FolderOpen size={14} />{model.rootName} / {model.relativeFolder}</button>
+          <div className="inspector-path">
+            <span className="eyebrow">{activeAsset ? activeAsset.extension.toUpperCase() : t("Empty project")}</span>
+            <button className="breadcrumb-button" title={location} onClick={() => useAppStore.getState().selectFolder(model.folderId)}>
+              <FolderOpen size={15} /><span>{location}</span>
+            </button>
+            {canOpenOriginal && activeAsset && <button className="icon-button" disabled={activeAsset.missing} title={t("Reveal file")}
+              aria-label={t("Reveal file")} onClick={() => void api.revealAsset(activeAsset.id)}><ArrowUpRight size={16} /></button>}
+            <div className="project-actions" ref={actions.rootRef}>
+              <button className="icon-button" ref={actions.triggerRef} aria-expanded={actions.open}
+                title={t("More actions")} aria-label={t("More actions")} onClick={() => actions.setOpen(!actions.open)}>
+                <Ellipsis size={20} />
+              </button>
+              {actions.open && <div className="project-actions__menu" onClick={actions.close}>
+                <button onClick={() => void renameProject()}><Pencil size={15} />{t("Rename project")}</button>
+                {!remote && model.storageMode === "linked" && <button onClick={() => setConsolidating(true)}>
+                  <FolderOpen size={15} />{t("Organize in Volum")}</button>}
+                {!remote && <button disabled={exporting || !isTauri()} onClick={() => void exportPackage()}>
+                  <Package size={15} />{t(exporting ? "Exporting…" : "Export package")}</button>}
+                {remote && mirror.enabled && mirror.settings?.mode === "selected" && availableLocally &&
+                  <button disabled={mirror.busy} onClick={() => void toggleLocalCopy(false)}>
+                    <CloudCheck size={15} />{t("Remove local copy")}</button>}
+                <button className="button--danger" onClick={() => void trashProject()}><Trash2 size={15} />{t("Trash")}</button>
+              </div>}
+            </div>
+          </div>
+          {nurb && <span className="nurb-badge" title={nurb.path}>Nurb · {nurb.name}</span>}
+          <h1 title={model.displayName}>{model.displayName}</h1>
+          {!activeAsset && canAddFiles ? (
+            <button className="button button--primary button--full" onClick={() => setAddingFiles(true)}><Plus size={16} />{t("Add files")}</button>
+          ) : !canOpenOriginal && mirror.enabled && mirror.settings ? (
+            <button className="button button--primary button--full" disabled={mirror.busy} onClick={() => {
+              if (mirror.settings?.mode === "selected") void toggleLocalCopy(true);
+              else void mirror.syncNow().catch(reason => window.alert(reason instanceof Error ? reason.message : String(reason)));
+            }}>
+              <CloudDownload size={16} />{mirror.settings.mode === "selected" ? t("Keep on this Desktop") : t("Download local files")}
+            </button>
+          ) : <OpenInSlicer assetId={activeAsset?.id} disabled={!activeAsset || activeAsset.missing || !canOpenOriginal}
+            applications={availableSlicers} defaultId={slicerConfig.defaultId} />}
         </header>
-        <div className="primary-actions">
-           <OpenInSlicer assetId={activeAsset?.id} disabled={!activeAsset || activeAsset.missing || !canOpenOriginal} applications={availableSlicers} defaultId={slicerConfig.defaultId} />
-            {canOpenOriginal && <button className="button button--quiet" disabled={!activeAsset || activeAsset.missing} onClick={() => activeAsset && api.revealAsset(activeAsset.id)}><FolderOpen size={16} /> {t("Reveal")}</button>}
-            {remote && mirror.enabled && mirror.settings?.mode === "selected" && <button className="button button--quiet" disabled={mirror.busy} onClick={() => void toggleLocalCopy(!availableLocally)}>{availableLocally ? <CloudCheck size={16} /> : <CloudDownload size={16} />}{t(availableLocally ? "Remove local copy" : "Keep on this Desktop")}</button>}
-            {remote && mirror.enabled && mirror.settings?.mode === "all" && !availableLocally && <button className="button button--quiet" disabled={mirror.busy} onClick={async () => { try { await mirror.syncNow(); } catch (reason) { window.alert(reason instanceof Error ? reason.message : String(reason)); } }}><CloudDownload size={16} />{t("Download local files")}</button>}
-            <button className="button button--quiet" onClick={() => setAddingFiles(true)}><Plus size={16} /> {t("Add files")}</button>
-            {!remote && model.storageMode === "linked" && <button className="button button--quiet" onClick={() => setConsolidating(true)}><FolderOpen size={16} /> {t("Organize in Volum")}</button>}
-            {!remote && <button className="button button--quiet" disabled={exporting || !isTauri()} onClick={() => void exportPackage()}><Package size={16} /> {t(exporting ? "Exporting…" : "Export package")}</button>}
-           <button className="button button--quiet button--danger" onClick={() => void trashProject()}><Trash2 size={16} /> {t("Trash")}</button>
-        </div>
         <div className="inspector-scroll">
-          <DetailSection title={t("Details")} icon={<Scale size={16} />}>
-            <dl className="metadata-list"><div><dt>{t("Dimensions")}</dt><dd>{formatDimensions(activeAsset?.metadata.dimensionsMm ?? viewerGeometry?.dimensionsMm ?? model.dimensionsMm)}</dd></div><div><dt>{t("File size")}</dt><dd>{activeAsset ? formatBytes(activeAsset.byteSize) : "—"}</dd></div><div><dt>{t("Modified")}</dt><dd>{formatDate(activeAsset?.modifiedAt)}</dd></div><div><dt>{t("Format")}</dt><dd>{activeAsset?.extension.toUpperCase()}</dd></div>{activeAsset?.metadata.surfaceAreaMm2 != null && <div><dt>{t("Surface area")}</dt><dd>{formatNumber(activeAsset.metadata.surfaceAreaMm2, { maximumFractionDigits: 1 })} mm²</dd></div>}{activeAsset?.metadata.volumeMm3 != null && <div><dt>{t("Volume")}</dt><dd>{formatNumber(activeAsset.metadata.volumeMm3, { maximumFractionDigits: 1 })} mm³</dd></div>}{(activeAsset?.metadata.triangleCount ?? viewerGeometry?.triangleCount ?? 0) > 0 && <div><dt>{t("Triangles")}</dt><dd>{(activeAsset?.metadata.triangleCount || viewerGeometry?.triangleCount || 0).toLocaleString(intlLocale)}</dd></div>}</dl>
-          </DetailSection>
-          {model.webSource && <DetailSection title={t("Source · {provider}", { provider: model.webSource.provider === "makerworld" ? "MakerWorld" : "Printables" })} icon={<Globe2 size={16} />}><div className="model-web-source">{model.webSource.imageUrl && <img src={model.webSource.imageUrl} alt="" referrerPolicy="no-referrer" />}<div><strong>{model.webSource.title}</strong>{model.webSource.creator && <small>{t("by {name}", { name: model.webSource.creator })}</small>}{model.webSource.license && <span>{model.webSource.license}</span>}{model.webSource.filamentGrams != null && <span>{formatNumber(model.webSource.filamentGrams, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} g · {t("default print profile")}</span>}</div><button className="button button--quiet" onClick={() => api.openExternal(model.webSource!.canonicalUrl)}><ExternalLink size={14} /> {t("Open source")}</button></div></DetailSection>}
-          {activeAsset?.metadata.threeMf && <DetailSection title={t("3MF plates & profile · {count}", { count: activeAsset.metadata.threeMf.plates?.length ?? 0 })} icon={<Printer size={16} />}><ThreeMfInspector assetId={activeAsset.id} metadata={activeAsset.metadata.threeMf} selectedPlateIndex={activePlateIndex} onSelectPlate={setActivePlateIndex} onShowAll={() => setActivePlateIndex(undefined)} /></DetailSection>}
-          <DetailSection title={t("Project files · {count}", { count: model.assets.length })} icon={<Layers3 size={16} />}>
-            <p className="quiet-copy">{t("Keep printable files, source geometry, plates, and versions together in one project.")}</p>
-              <div className="asset-list asset-list--project">{model.assets.map((asset) => <div key={asset.id} className={asset.id === activeAsset?.id ? "is-active" : ""}>{!remote && model.storageMode === "linked" ? <label className="asset-select"><input type="checkbox" checked={splitAssetIds.includes(asset.id)} onChange={(event) => setSplitAssetIds((current) => event.target.checked ? [...current, asset.id] : current.filter((id) => id !== asset.id))} aria-label={t("Select {filename}", { filename: asset.filename })} /></label> : <span className="asset-select-spacer" />}<button className="asset-list__main" onClick={() => setActiveAssetId(asset.id)}><span className="file-icon">{asset.extension.toUpperCase()}</span><span><strong>{asset.filename}</strong><small>{formatBytes(asset.byteSize)} · {t(titleCase(asset.role))} · {t(titleCase(asset.parseStatus))}</small></span></button>{!remote && <button className="icon-button icon-button--tiny" title={t("Rename file")} aria-label={t("Rename {filename}", { filename: asset.filename })} onClick={async () => { const name = window.prompt(t("Rename file (extension is protected)"), asset.filename); if (!name?.trim() || name.trim() === asset.filename) return; try { await api.renameProjectFile(asset.id, name.trim()); await refreshProject(); } catch (reason) { window.alert(reason instanceof Error ? reason.message : String(reason)); } }}><Pencil size={13} /></button>}{!remote && <button className={`icon-button icon-button--tiny ${asset.id === model.primaryAssetId ? "is-favorite" : ""}`} disabled={asset.id === model.primaryAssetId || asset.missing} title={t(asset.id === model.primaryAssetId ? "Primary preview" : asset.missing ? "File unavailable" : "Use as primary preview")} onClick={async () => { await api.setProjectPrimary(model.id, asset.id); await refreshProject(); }}><Star size={13} fill={asset.id === model.primaryAssetId ? "currentColor" : "none"} /></button>}</div>)}</div>
+          {activeAsset && <dl className="metadata-list inspector-overview">
+            <div><dt>{t("Dimensions")}</dt><dd>{dimensions ? formatDimensions(dimensions) : "—"}</dd></div>
+            {profile?.printer && <div><dt>{t("Printer")}</dt><dd>{profile.printer}</dd></div>}
+            {profile?.layerHeightMm != null && <div><dt>{t("Layer height")}</dt><dd>{formatNumber(profile.layerHeightMm)} mm</dd></div>}
+            {activeAsset.missing && <div className="missing-asset"><TriangleAlert size={16} />{t("File unavailable")}</div>}
+          </dl>}
+          <PrintSection modelId={model.id} asset={activeAsset} estimate={model.estimate}
+            selectedPlateIndex={activePlateIndex} onSelectPlate={setActivePlateIndex} />
+          <InspectorSection title={t("Files")} icon={<Layers3 size={16} />}
+            hint={model.assets.length === 1 ? `1 · ${formatBytes(model.assets[0].byteSize)}` : String(model.assets.length)}>
+              <div className="asset-list asset-list--project">{model.assets.map((asset) => <div key={asset.id} className={asset.id === activeAsset?.id ? "is-active" : ""}>{!remote && model.storageMode === "linked" && model.assets.length > 1 ? <label className="asset-select"><input type="checkbox" checked={splitAssetIds.includes(asset.id)} onChange={(event) => setSplitAssetIds((current) => event.target.checked ? [...current, asset.id] : current.filter((id) => id !== asset.id))} aria-label={t("Select {filename}", { filename: asset.filename })} /></label> : <span className="asset-select-spacer" />}<button className="asset-list__main" onClick={() => setActiveAssetId(asset.id)}><span className="file-icon">{asset.extension.toUpperCase()}</span><span><strong>{asset.filename}</strong><small>{formatBytes(asset.byteSize)} · {t(titleCase(asset.role))} · {t(titleCase(asset.parseStatus))}</small></span></button>{!remote && <button className="icon-button icon-button--tiny" title={t("Rename file")} aria-label={t("Rename {filename}", { filename: asset.filename })} onClick={async () => { const name = window.prompt(t("Rename file (extension is protected)"), asset.filename); if (!name?.trim() || name.trim() === asset.filename) return; try { await api.renameProjectFile(asset.id, name.trim()); await refreshProject(); } catch (reason) { window.alert(reason instanceof Error ? reason.message : String(reason)); } }}><Pencil size={13} /></button>}{!remote && <button className={`icon-button icon-button--tiny ${asset.id === model.primaryAssetId ? "is-favorite" : ""}`} disabled={asset.id === model.primaryAssetId || asset.missing} title={t(asset.id === model.primaryAssetId ? "Primary preview" : asset.missing ? "File unavailable" : "Use as primary preview")} onClick={async () => { await api.setProjectPrimary(model.id, asset.id); await refreshProject(); }}><Star size={13} fill={asset.id === model.primaryAssetId ? "currentColor" : "none"} /></button>}</div>)}</div>
               {!remote && model.storageMode === "linked" && splitAssetIds.length > 0 && splitAssetIds.length < model.assets.length && <button className="button button--quiet button--full" onClick={() => void splitFiles()}><Scissors size={14} /> {t("Split selected files into a new project")}</button>}
-          </DetailSection>
-          <ProjectDocumentationSections modelId={model.id} assets={model.assets} />
-          <DetailSection title={`${t("Tags")}${model.tags.length ? ` · ${model.tags.length}` : ""}`} icon={<Tags size={16} />}><TagEditor modelId={model.id} selected={model.tags} /></DetailSection>
-          <DetailSection title={t("Collections")} icon={<Box size={16} />}><CollectionPicker modelId={model.id} selected={model.collectionIds} /></DetailSection>
-          {related.length > 0 && <DetailSection title={t("Copies & versions · {count}", { count: related.length })} icon={<GitBranch size={16} />}><div className="related-models">{related.map((item) => <div className="related-models__row" key={item.id}><button onClick={() => selectModel(item.id)}><span className={`related-models__icon is-${item.relationship}`}>{item.relationship === "duplicate" ? <Copy size={14} /> : item.relationship === "geometry" ? <ScanSearch size={14} /> : <GitBranch size={14} />}</span><span><strong>{item.displayName}</strong><small>{t(item.relationship === "duplicate" ? "Exact duplicate" : item.relationship === "geometry" ? "Same geometry" : "Possible version")} · {item.relativeFolder || t("Library root")}</small></span><span className="file-pill">{item.primaryExtension.toUpperCase()}</span></button>{!remote && <button className="icon-button icon-button--tiny" title={t("Add to this project")} aria-label={t("Add {name} to this project", { name: item.displayName })} onClick={async () => { if (!window.confirm(t("Bundle this project and transfer its organization metadata?"))) return; await api.mergeProjects(model.id, [item.id]); await refreshProject(); }}><Layers3 size={14} /></button>}</div>)}</div></DetailSection>}
-          <DetailSection title={t("Material cost")} icon={<Scale size={16} />}><CostCalculator modelId={model.id} assetId={activeAsset?.id} suggestedGrams={suggestedFilamentGrams} suggestedSource={suggestedFilamentSource} estimate={model.estimate} /></DetailSection>
-          <DetailSection title={t("Notes")} icon={<FileBox size={16} />} open={Boolean(model.notes)}>
-            <textarea className="notes-field" value={notes} onChange={(event) => setNotes(event.target.value)} placeholder={t("Add print settings, assembly notes, or anything useful…")} />
-            <button className="button button--quiet button--full" disabled={notes === model.notes} onClick={async () => { await api.saveNotes(model.id, notes); queryClient.invalidateQueries({ queryKey: ["model", model.id] }); }}><Save size={15} /> {t("Save notes")}</button>
-          </DetailSection>
+            {canAddFiles && <button className="button button--quiet" onClick={() => setAddingFiles(true)}>
+              <Plus size={15} />{t("Add files")}</button>}
+            {activeAsset && <dl className="metadata-list file-metadata">
+              <div><dt>{t("Modified")}</dt><dd>{formatDate(activeAsset.modifiedAt)}</dd></div>
+              {activePlateIndex == null && metadata?.surfaceAreaMm2 != null && <div><dt>{t("Surface area")}</dt><dd>{formatNumber(metadata.surfaceAreaMm2, { maximumFractionDigits: 1 })} mm²</dd></div>}
+              {activePlateIndex == null && metadata?.volumeMm3 != null && <div><dt>{t("Volume")}</dt><dd>{formatNumber(metadata.volumeMm3, { maximumFractionDigits: 1 })} mm³</dd></div>}
+              {!!triangles && <div><dt>{t("Triangles")}</dt><dd>{triangles.toLocaleString(intlLocale)}</dd></div>}
+            </dl>}
+          {related.length > 0 && <InspectorSection nested title={t("Copies & versions · {count}", { count: related.length })} icon={<GitBranch size={16} />}><div className="related-models">{related.map((item) => <div className="related-models__row" key={item.id}><button onClick={() => selectModel(item.id)}><span className={`related-models__icon is-${item.relationship}`}>{item.relationship === "duplicate" ? <Copy size={14} /> : item.relationship === "geometry" ? <ScanSearch size={14} /> : <GitBranch size={14} />}</span><span><strong>{item.displayName}</strong><small>{t(item.relationship === "duplicate" ? "Exact duplicate" : item.relationship === "geometry" ? "Same geometry" : "Possible version")} · {item.relativeFolder || t("Library root")}</small></span><span className="file-pill">{item.primaryExtension.toUpperCase()}</span></button>{!remote && <button className="icon-button icon-button--tiny" title={t("Add to this project")} aria-label={t("Add {name} to this project", { name: item.displayName })} onClick={async () => { if (!window.confirm(t("Bundle this project and transfer its organization metadata?"))) return; await api.mergeProjects(model.id, [item.id]); await refreshProject(); }}><Layers3 size={14} /></button>}</div>)}</div></InspectorSection>}
+          </InspectorSection>
+          <InspectorSection title={t("Organization")} icon={<Tags size={16} />}>
+            <h3>{t("Tags")}{tagCount > 0 && ` · ${tagCount}`}</h3>
+            <TagEditor modelId={model.id} selected={model.tags} automaticNurb={automaticNurb} />
+            <h3>{t("Collections")}</h3>
+            <CollectionPicker modelId={model.id} selected={model.collectionIds} />
+          </InspectorSection>
+          <InspectorSection title={t("Notes & documentation")} icon={<NotebookText size={16} />}>
+            <textarea className="notes-field" aria-label={t("Notes")} value={notes} onChange={(event) => setNotes(event.target.value)}
+              placeholder={t("Add print settings, assembly notes, or anything useful…")} />
+            {notes !== model.notes && <button className="button button--quiet button--full" onClick={async () => {
+              await api.saveNotes(model.id, notes);
+              queryClient.invalidateQueries({ queryKey: ["model", model.id] });
+            }}><Save size={15} /> {t("Save notes")}</button>}
+            <ProjectDocumentationSections key={model.id} modelId={model.id} assets={model.assets} />
+          </InspectorSection>
         </div>
-       </aside>
+      </aside>
       {addingFiles && <AddProjectFilesDialog model={model} onClose={() => setAddingFiles(false)} onComplete={refreshProject} />}
       {consolidating && <ConsolidateProjectDialog model={model} onClose={() => setConsolidating(false)} onComplete={refreshProject} />}
       {projectQrOpen && <ProjectQrDialog

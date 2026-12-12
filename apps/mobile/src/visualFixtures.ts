@@ -145,12 +145,29 @@ export const visualFlexiRexProject: ProjectDetail = {
     id: "estimate-flexi-rex", modelId: "project-flexi-rex", assetId: "asset-flexi-rex",
     plasticG: 16.2, quantity: 1, source: "stl", costPerPieceMinor: 37, batchCostMinor: 37,
   },
-  webSource: {
-    provider: "GitHub", canonicalUrl: "https://github.com/DrLex0/print3D-FlexiRex",
-    title: "Flexi Rex with stronger links", creator: "DrLex, based on Flexi Rex by Kirbs",
-    license: "CC BY-SA 4.0",
-  },
 };
+
+function workshopProject(summary: ProjectSummary, filename: string, byteSize: number): ProjectDetail {
+  return {
+    ...summary,
+    rootName: filename.slice(0, -4),
+    notes: "",
+    revision: summary.modifiedAt,
+    collectionIds: ["collection-workshop"],
+    tags: [],
+    assets: [{
+      id: summary.primaryAssetId!, filename, byteSize, extension: "stl", modifiedAt: summary.modifiedAt,
+      role: "printable", missing: false, parseStatus: "ready", metadata: { dimensionsMm: summary.dimensionsMm },
+    }],
+  };
+}
+
+export const sampleProjects = [
+  visualProject,
+  visualFlexiRexProject,
+  workshopProject(summaries[2], "NASA-Wrench.stl", 728_284),
+  workshopProject(summaries[3], "Voron-Stealthburner-main-body.stl", 5_740_284),
+];
 
 export const visualDocumentation: ProjectDocumentation = {
   revision: "benchy-docs-revision-2",
@@ -191,12 +208,16 @@ export function visualJsonResponse(path: string) {
   if (pathname === "/api/v1/tags") return visualTags;
   if (pathname === "/api/v1/custom-fields") return visualFields;
   if (pathname === "/api/v1/materials") return visualMaterials;
-  if (pathname === `/api/v1/projects/${visualProject.id}`) return visualProject;
-  if (pathname === `/api/v1/projects/${visualProject.id}/documentation`) return visualDocumentation;
-  if (pathname === `/api/v1/projects/${visualProject.id}/related`) return visualRelated;
-  if (pathname === `/api/v1/projects/${visualFlexiRexProject.id}`) return visualFlexiRexProject;
-  if (pathname === `/api/v1/projects/${visualFlexiRexProject.id}/documentation`) return visualFlexiRexDocumentation;
-  if (pathname === `/api/v1/projects/${visualFlexiRexProject.id}/related`) return [];
+  for (const project of sampleProjects) {
+    const base = `/api/v1/projects/${project.id}`;
+    if (pathname === base) return project;
+    if (pathname === `${base}/related`) return project === visualProject ? visualRelated : [];
+    if (pathname === `${base}/documentation`) {
+      if (project === visualProject) return visualDocumentation;
+      if (project === visualFlexiRexProject) return visualFlexiRexDocumentation;
+      return { revision: project.revision, photos: [], customValues: [], bomItems: [], assemblySteps: [] };
+    }
+  }
   if (pathname === "/api/v1/projects") return visualProjects;
   return undefined;
 }

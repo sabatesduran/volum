@@ -6,6 +6,7 @@ import {
   clearMediaCache,
   mediaCacheStats,
   pruneMediaCache,
+  requestCachedBinary,
   requestCachedBlob,
   requestCachedMedia,
 } from "./mediaCache";
@@ -33,6 +34,25 @@ afterEach(async () => {
 });
 
 describe("transient media cache", () => {
+  it("reuses binary responses directly until a revision change or cache clear", async () => {
+    const desktop = credential("server-a");
+    const payload = bytes(1, 2, 3);
+    const fetcher = vi.fn<MediaFetcher>(async (_credential, _path, etag) => etag
+      ? { status: 304, etag, bytes: bytes() }
+      : { status: 200, etag: "v1", bytes: payload });
+    const read = (revision: string) => requestCachedBinary(desktop, "/viewer-mesh", revision, fetcher);
+    const [first, second] = await Promise.all([read("1"), read("1")]);
+    expect(first).toBe(payload);
+    expect(second).toBe(payload);
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(await read("2")).toEqual(payload);
+    expect(fetcher).toHaveBeenLastCalledWith(desktop, "/viewer-mesh", "v1");
+    await clearMediaCache(desktop.serverId);
+    await read("2");
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(fetcher).toHaveBeenLastCalledWith(desktop, "/viewer-mesh", undefined);
+  });
+
   it("keeps entries cached by the previous database version", async () => {
     await new Promise<void>((resolve, reject) => {
       const request = indexedDB.deleteDatabase("volum-companion-media-cache");

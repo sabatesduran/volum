@@ -9,9 +9,11 @@ Volum is online-first, but selected content can be stored for workshop access wh
 
 ## Mark content available offline
 
-Use the **Available offline** control on a project, folder, or collection. Folder and collection selections expand into a project and media manifest that can be refreshed later.
+Save a single project from its details, or choose **Keep this view offline** inside a folder, collection or saved search. The phone stores project details, photo thumbnails and a 3D preview where available. To keep all original files on a laptop, use [Desktop’s entire library option](../desktop/managed-mirror).
 
 Keep Volum open while the first offline pack downloads. The app shows progress, storage use, last synchronization time, and errors.
+
+While Volum is open and connected, it checks for server revisions and refreshes saved views and individual projects. Failed updates keep the previous copy and retry. Open **Collections → Offline views** to inspect saved views or retry a download manually. Stopping a view leaves already downloaded projects on the device until removed.
 
 ## What remains available
 

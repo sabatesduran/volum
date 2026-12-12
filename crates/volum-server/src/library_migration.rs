@@ -181,8 +181,6 @@ struct ActivationMarker {
 struct SourceAsset {
     id: String,
     project_id: String,
-    source_root_id: String,
-    source_relative_path: String,
     source_path: PathBuf,
     destination: String,
     filename: String,
@@ -1291,7 +1289,7 @@ async fn build_source_plan(pool: &SqlitePool, data_dir: &Path) -> MigrationResul
         .iter()
         .map(|project| (project.id.as_str(), project))
         .collect::<HashMap<_, _>>();
-    let asset_rows = sqlx::query("SELECT a.id, a.root_id, a.filename, a.relative_path, a.byte_size, a.missing_since, r.path root_path, ma.model_id FROM assets a JOIN library_roots r ON r.id = a.root_id JOIN model_assets ma ON ma.asset_id = a.id ORDER BY ma.model_id, lower(a.filename), a.id")
+    let asset_rows = sqlx::query("SELECT a.id, a.filename, a.relative_path, a.byte_size, a.missing_since, r.path root_path, ma.model_id FROM assets a JOIN library_roots r ON r.id = a.root_id JOIN model_assets ma ON ma.asset_id = a.id ORDER BY ma.model_id, lower(a.filename), a.id")
         .fetch_all(pool).await.map_err(|error| error.to_string())?;
     let database_asset_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM assets")
         .fetch_one(pool)
@@ -1344,8 +1342,6 @@ async fn build_source_plan(pool: &SqlitePool, data_dir: &Path) -> MigrationResul
         assets.push(SourceAsset {
             id,
             project_id,
-            source_root_id: row.get("root_id"),
-            source_relative_path: relative,
             source_path,
             destination: format!("{}/{}", project.folder, filename),
             filename,
@@ -1465,12 +1461,7 @@ async fn transform_snapshot(
                 .execute(&mut *connection).await.map_err(|error| error.to_string())?;
             sqlx::query("INSERT INTO asset_origins (asset_id, source_kind, original_path, import_action, original_hash, imported_at) VALUES (?, 'desktop-migration', NULL, 'copy', ?, ?)")
                 .bind(&asset.id).bind(hash).bind(&now).execute(&mut *connection).await.map_err(|error| error.to_string())?;
-            sqlx::query("UPDATE web_sources SET root_id = ?, relative_path = ? WHERE root_id = ? AND relative_path = ?")
-                .bind(&root_id).bind(&asset.destination).bind(&asset.source_root_id).bind(&asset.source_relative_path)
-                .execute(&mut *connection).await.map_err(|error| error.to_string())?;
         }
-        sqlx::query("UPDATE web_sources SET root_id = NULL, relative_path = NULL WHERE root_id IS NOT NULL AND root_id != ?")
-            .bind(&root_id).execute(&mut *connection).await.map_err(|error| error.to_string())?;
         sqlx::query("DELETE FROM sync_changes").execute(&mut *connection).await.map_err(|error| error.to_string())?;
         Ok(())
     }.await;
@@ -2193,8 +2184,6 @@ mod tests {
             .bind(&asset_id).bind(&now).execute(&state.pool).await.unwrap();
         sqlx::query("INSERT INTO model_assets (model_id, asset_id, role, sort_order) VALUES (?, ?, 'printable', 0)")
             .bind(&project_id).bind(&asset_id).execute(&state.pool).await.unwrap();
-        sqlx::query("INSERT INTO web_sources (id, provider, canonical_url, title, status, root_id, relative_path, fetched_at, created_at, updated_at) VALUES ('source', 'makerworld', 'https://makerworld.com/en/models/123', 'Robot arm', 'imported', 'linked-root', 'Robot/arm.stl', ?, ?, ?)")
-            .bind(&now).bind(&now).bind(&now).execute(&state.pool).await.unwrap();
         sqlx::query("INSERT INTO tags (id, name, color, created_at, updated_at) VALUES ('tag', 'Workshop', '#ff5a36', ?, ?)")
             .bind(&now).bind(&now).execute(&state.pool).await.unwrap();
         sqlx::query("INSERT INTO model_tags (model_id, tag_id, added_at) VALUES (?, 'tag', ?)")
@@ -2263,11 +2252,6 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        let web_source_path: String =
-            sqlx::query_scalar("SELECT relative_path FROM web_sources WHERE id = 'source'")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
         let tags: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM model_tags WHERE model_id = ?")
             .bind(&project_id)
             .fetch_one(&pool)
@@ -2283,7 +2267,6 @@ mod tests {
         assert_eq!(storage_mode, "managed");
         assert_eq!(notes, "Assembly notes");
         assert!(relative.starts_with("Projects/Robot arm-"));
-        assert_eq!(web_source_path, relative);
         assert_eq!(content_hash, hash);
         assert_eq!(tags, 1);
         assert_eq!(collections, 1);

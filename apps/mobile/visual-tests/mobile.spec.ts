@@ -9,7 +9,7 @@ async function settle(page: Page) {
 
 test("pairing screen", async ({ page }) => {
   await page.goto("/visual.html?screen=pairing");
-  await expect(page.getByRole("heading", { name: /From desktop/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /From library/ })).toBeVisible();
   await settle(page);
   await expect(page).toHaveScreenshot("pairing.png");
 });
@@ -38,7 +38,7 @@ test("pairing address review explains private HTTP", async ({ page }) => {
 test("demo library opens without pairing", async ({ page }) => {
   await page.goto("/visual.html?screen=pairing");
   await page.getByRole("button", { name: "Explore the demo library" }).click();
-  await expect(page.getByText("247 projects")).toBeVisible();
+  await expect(page.getByText("4 projects")).toBeVisible();
   await expect(page.getByText("DEMO LIBRARY")).toHaveCount(0);
 });
 
@@ -61,11 +61,30 @@ test("library uses a fallback for missing previews", async ({ page }) => {
 
 test("connection error offers a clear retry", async ({ page }) => {
   await page.goto("/visual.html?connection=offline");
-  await expect(page.getByText("Could not connect to Volum Desktop")).toBeVisible();
-  await expect(page.getByText("Check that the selected private network or HTTPS address is reachable, Volum Desktop is open, and Companion Access is on.")).toBeVisible();
+  await expect(page.getByText("Could not connect to the server")).toBeVisible();
+  await expect(page.getByText("Check your network and the server address in Settings. If your computer hosts the library, keep Volum open with Mobile access enabled.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
   await settle(page);
   await expect(page).toHaveScreenshot("connection-error.png");
+});
+
+test("a saved project survives a restart without the NAS", async ({ page }) => {
+  await page.goto("/visual.html");
+  await page.getByRole("button", { name: /3DBenchy Calibration Boat/ }).click();
+  await page.locator(".offline-card").getByRole("button", { name: "Download" }).click();
+  await expect(page.getByText("Available offline", { exact: true })).toBeVisible({ timeout: 15_000 });
+
+  await page.goto("/visual.html?connection=offline");
+  await expect(page.getByText("Showing saved projects")).toBeVisible();
+  await expect(page.locator(".project-card")).toHaveCount(1);
+  await page.getByRole("button", { name: /3DBenchy Calibration Boat/ }).click();
+  await expect(page.getByRole("heading", { name: "3DBenchy Calibration Boat" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "View in 3D", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Share project files" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Add a 3D file" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Rename project" })).toHaveCount(0);
+  await page.getByRole("button", { name: "View in 3D", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Open object list" })).toContainText("1 object", { timeout: 15_000 });
 });
 
 test("library filter sheet", async ({ page }) => {
@@ -99,10 +118,10 @@ test("project scanner can always be cancelled", async ({ page }) => {
 
 test("pairing scanner can always be cancelled", async ({ page }) => {
   await page.goto("/visual.html?screen=pairing");
-  await page.getByRole("button", { name: "Scan desktop code" }).click();
+  await page.getByRole("button", { name: "Scan pairing code" }).click();
   await expect(page.getByRole("heading", { name: "Scan the pairing code" })).toBeVisible();
   await page.getByRole("button", { name: "Cancel scan" }).first().click();
-  await expect(page.getByRole("heading", { name: /From desktop/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /From library/ })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Scan the pairing code" })).not.toBeVisible();
 });
 
@@ -131,7 +150,7 @@ test("Desktop-rendered plate objects can be inspected", async ({ page }) => {
   await page.getByRole("button", { name: "View in 3D" }).click();
   await expect(page.getByText("Preparing 3D model…")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Open object list" })).toContainText("1 object");
-  await page.locator(".fullscreen-viewer canvas").click({ position: { x: 145, y: 365 } });
+  await page.locator(".fullscreen-viewer canvas").click();
   await expect(page.getByText("OBJECT 1 OF 1")).toBeVisible();
   await page.getByRole("button", { name: "Clear object selection" }).click();
   await page.getByRole("button", { name: "Open object list" }).click();
@@ -142,6 +161,28 @@ test("Desktop-rendered plate objects can be inspected", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Show all" })).toBeVisible();
   await settle(page);
   await expect(page).toHaveScreenshot("project-viewer-object-isolated.png");
+});
+
+test("long models fit in portrait and stay clear of the inspector after rotation", async ({ page }) => {
+  await page.goto("/visual.html");
+  await page.getByRole("button", { name: /NASA ISS Ratchet Wrench/ }).click();
+  await page.getByRole("button", { name: "View in 3D" }).click();
+  await page.getByRole("button", { name: "Open object list" }).waitFor();
+  await settle(page);
+  await expect(page).toHaveScreenshot("project-viewer-wrench.png");
+  await page.getByRole("button", { name: "Open object list" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: /NASA ISS Wrench/ }).click();
+  await page.getByRole("button", { name: "Inspect alone" }).click();
+  for (const viewport of [{ width: 320, height: 568 }, { width: 667, height: 320 }]) {
+    await page.setViewportSize(viewport);
+    await expect.poll(async () => {
+      const canvas = await page.locator(".fullscreen-viewer canvas").boundingBox();
+      const panel = await page.locator(".project-object-inspector").boundingBox();
+      return !!canvas && !!panel && canvas.width > 0 && canvas.height > 0 &&
+        (canvas.y + canvas.height <= panel.y + 1 || canvas.x + canvas.width <= panel.x + 1);
+    }).toBe(true);
+    await expect(page.getByRole("button", { name: "Show all" })).toBeInViewport();
+  }
 });
 
 test("cached previews survive detail navigation and failed revalidation", async ({ page }) => {
@@ -225,6 +266,29 @@ test("local 3D preview stays on device until save", async ({ page }) => {
   await expect(page.getByRole("tab", { name: "New project" })).toHaveAttribute("aria-selected", "true");
   await settle(page);
   await expect(page).toHaveScreenshot("local-stl-save.png");
+});
+
+test("Photo Room keeps background photos available across undo and redo", async ({ page }) => {
+  await page.goto("/visual.html?screen=local-stl");
+  await page.getByRole("button", { name: "Open Photo Room" }).click();
+  const input = page.locator(".photo-room__hidden-input");
+  const background = () => page.locator(".photo-room__stage").evaluate(async (stage) => {
+    const url = getComputedStyle(stage).backgroundImage.match(/url\("(.+)"\)/)?.[1];
+    if (!url) throw new Error("Missing photo URL");
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    return url;
+  });
+  await input.setInputFiles("visual-tests/__screenshots__/library.png");
+  const first = await background();
+  await input.setInputFiles("visual-tests/__screenshots__/local-stl-save.png");
+  const second = await background();
+  expect(second).not.toBe(first);
+  await page.getByRole("button", { name: "Undo" }).click();
+  expect(await background()).toBe(first);
+  await page.getByRole("button", { name: "Redo" }).click();
+  expect(await background()).toBe(second);
 });
 
 test("local STL opens in Photo Room", async ({ page }) => {
@@ -315,7 +379,12 @@ test("local STL opens in Photo Room", async ({ page }) => {
   await page.getByRole("button", { name: "Done", exact: true }).click();
   await expect(page.getByText("Tumble video", { exact: true })).toBeVisible();
   await expect(page.getByText("Silent H.264 MP4", { exact: true })).toBeVisible();
-  await expect(page.getByText("1080p", { exact: true })).toBeVisible();
+  await expect(page.getByText("1080 × 1920", { exact: true })).toBeVisible();
+  await expect(page.locator(".photo-room__text-handle, .photo-room__safe-zone")).toHaveCount(0);
+  const exportBounds = await page.locator(".photo-room__stage").boundingBox();
+  expect(exportBounds!.width / exportBounds!.height).toBeCloseTo(9 / 16, 3);
+  await expect(reelCanvas).toHaveJSProperty("width", 1080);
+  await expect(reelCanvas).toHaveJSProperty("height", 1920);
   await settle(page);
   await expect(page).toHaveScreenshot("photo-room-export.png");
   await page.evaluate(() => {
@@ -329,18 +398,31 @@ test("local STL opens in Photo Room", async ({ page }) => {
         document.documentElement.dataset.sharedType = file.type;
         document.documentElement.dataset.sharedSize = String(file.size);
         document.documentElement.dataset.sharedSignature = String.fromCharCode(...bytes.slice(4, 8));
-        if (file.type === "image/jpeg") document.documentElement.dataset.photoShared = "true";
+        if (file.type === "image/jpeg") {
+          const bitmap = await createImageBitmap(file);
+          const canvas = document.createElement("canvas");
+          canvas.width = bitmap.width;
+          canvas.height = bitmap.height;
+          const context = canvas.getContext("2d")!;
+          context.drawImage(bitmap, 0, 0);
+          bitmap.close();
+          const left = context.getImageData(5, 5, 1, 1).data;
+          const right = context.getImageData(canvas.width - 6, 5, 1, 1).data;
+          document.documentElement.dataset.photoSize = `${canvas.width}x${canvas.height}`;
+          document.documentElement.dataset.gradient = left[1] > right[1] ? "light-left" : "light-right";
+        }
       },
     });
     Object.defineProperty(navigator, "canShare", { configurable: true, value: () => true });
   });
   await page.getByRole("button", { name: "Share photo" }).click();
   await expect(page.getByText(/3DBenchy-story\.jpg/)).toBeVisible();
-  await expect(page.locator("html")).toHaveAttribute("data-photo-shared", "true");
+  await expect(page.locator("html")).toHaveAttribute("data-photo-size", "1080x1920");
+  await expect(page.locator("html")).toHaveAttribute("data-gradient", "light-left");
   await expect(page.getByRole("button", { name: "Share again" })).toBeVisible();
   await page.getByRole("button", { name: "Render MP4" }).click();
   await expect(page.getByText("3DBenchy-story.mp4", { exact: true })).toBeVisible({ timeout: 120_000 });
-  await page.getByRole("button", { name: "Share again" }).click();
+  await page.getByRole("button", { name: "Share", exact: true }).click();
   await expect(page.locator("html")).toHaveAttribute("data-shared-name", "3DBenchy-story.mp4");
   await expect(page.locator("html")).toHaveAttribute("data-shared-type", "video/mp4");
   await expect(page.locator("html")).toHaveAttribute("data-shared-signature", "ftyp");
@@ -367,7 +449,7 @@ test("settings tests the connection and shows the app version", async ({ page })
   await settle(page);
   await expect(page).toHaveScreenshot("settings-connection.png");
 
-  const version = page.getByText("v0.3.0 · Protocol 1");
+  const version = page.getByText(/^v\d+\.\d+\.\d+ · Protocol 1$/);
   await version.scrollIntoViewIfNeeded();
   await expect(version).toBeVisible();
   await settle(page);
@@ -387,4 +469,97 @@ test("Catalan settings", async ({ page }) => {
   await page.evaluate(() => window.scrollTo(0, 0));
   await settle(page);
   await expect(page).toHaveScreenshot("settings-ca.png");
+});
+
+test("demo searches, favorites and returning to the same results", async ({ page }) => {
+  await page.goto("/visual.html?screen=pairing");
+  await page.getByRole("button", { name: "Explore the demo library" }).click();
+  const search = page.getByRole("textbox", { name: "Search projects" });
+  await search.fill("nasa");
+  await expect(page.getByText("1 project", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: /NASA ISS/ }).click();
+  await expect(page.getByRole("heading", { name: /NASA ISS/ })).toBeVisible();
+  await page.getByRole("button", { name: "Back to library" }).click();
+  await expect(search).toHaveValue("nasa");
+  await expect(page.locator(".project-card")).toHaveCount(1);
+  await page.getByRole("button", { name: "Clear search" }).click();
+  await expect(page.locator(".project-card")).toHaveCount(4);
+  await page.getByRole("button", { name: /Voron Stealthburner/ }).click();
+  await expect(page.getByRole("heading", { name: /Voron Stealthburner/ })).toBeVisible();
+  await page.getByRole("button", { name: "Back to library" }).click();
+  await page.getByRole("button", { name: /Workshop upgrades/ }).click();
+  await expect(page.locator(".project-card")).toHaveCount(2);
+  await page.getByRole("button", { name: "Favorites" }).click();
+  await expect(page.locator(".project-card")).toHaveCount(2);
+  await expect(page.getByText(/NASA ISS/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Capture" }).click();
+  await expect(page.getByText("The demo library is read-only.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Take photo" })).toBeDisabled();
+});
+
+test("capture cannot upload to a project hidden by a new search", async ({ page }) => {
+  await page.goto("/visual.html");
+  await page.locator("#nav-upload").click();
+  await page.locator(".quick-capture-card input[type=file]").setInputFiles("public/demo/3DBenchy-cover.png");
+  const destination = page.getByRole("combobox", { name: "Project" });
+  await destination.selectOption("project-benchy");
+  const send = page.getByRole("button", { name: "Add photo to project" });
+  await expect(send).toBeEnabled();
+  await page.getByRole("textbox", { name: "Filter projects" }).fill("NASA");
+  await expect(send).toBeDisabled();
+  await expect(destination).toHaveValue("");
+  await destination.selectOption("project-nasa-wrench");
+  await expect(send).toBeEnabled();
+});
+
+test("small screens keep project controls separate and restore the library scroll position", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 480 });
+  await page.goto("/visual.html?language=ca");
+  await expect(page.locator(".project-card")).toHaveCount(4);
+  await page.evaluate(() => window.scrollTo(0, 100));
+  await page.locator(".project-card").first().click();
+  await expect(page.locator(".print-profiles")).toBeVisible();
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  const clipped = await page.locator(".print-profiles, .row-actions, .file-list--actions, .detail-section__body")
+    .evaluateAll((nodes) => nodes.filter((node) => node.scrollWidth > node.clientWidth + 1).map((node) => node.className));
+  expect(clipped).toEqual([]);
+  const controls = page.locator(".bom-list .row-actions button");
+  const first = await controls.nth(0).boundingBox();
+  const second = await controls.nth(1).boundingBox();
+  expect(first!.x + first!.width).toBeLessThanOrEqual(second!.x);
+  await page.locator(".detail-back").click();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(100);
+  await page.locator("#nav-collections").click();
+  await page.locator(".collection-list__edit").first().click();
+  const sheet = page.getByRole("dialog");
+  await expect(sheet).toBeVisible();
+  expect(await sheet.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await page.setViewportSize({ width: 667, height: 320 });
+  await expect(sheet.locator("header button")).toBeInViewport();
+  await sheet.locator(".collection-sheet-actions button").last().scrollIntoViewIfNeeded();
+  await expect(sheet.locator(".collection-sheet-actions button").last()).toBeInViewport();
+});
+
+test("Android Back dismisses only the front layer and falls through at the library root", async ({ page }) => {
+  const back = () => page.evaluate(() => window.dispatchEvent(new Event("volum:back", { cancelable: true })));
+  await page.goto("/visual.html");
+  await page.getByRole("button", { name: /3DBenchy Calibration Boat/ }).click();
+  await page.getByRole("button", { name: "Edit tags" }).click();
+  await page.locator(".tag-picker__edit").first().click();
+  await expect(page.getByRole("dialog")).toHaveCount(2);
+  expect(await back()).toBe(false);
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.getByRole("button", { name: "View in 3D" }).click();
+  await expect(page.locator(".fullscreen-viewer__back")).toBeVisible();
+  expect(await back()).toBe(false);
+  await expect(page.locator(".detail-back")).toBeVisible();
+  expect(await back()).toBe(false);
+  await expect(page.locator(".project-grid")).toBeVisible();
+  await page.locator("#nav-settings").click();
+  await expect(page.locator("#server-url")).toBeVisible();
+  expect(await back()).toBe(false);
+  await expect(page.locator("#nav-library")).toHaveAttribute("aria-current", "page");
+  expect(await back()).toBe(true);
 });

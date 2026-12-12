@@ -13,18 +13,24 @@ To transfer the current local library and make a new NAS canonical, do not use o
 
 On the canonical host:
 
-1. Enable Companion Access or start `volumd` with pairing enabled.
-2. Create or copy the five-minute pairing payload.
+1. On a [Desktop host](./companion-access), choose **Settings → Mobile access → Pair a device**. For `volumd`, sign in to the server administrator and choose **Pair device**.
+2. Select **Copy pairing data**. Send this five-minute payload privately to the client Desktop. A URL alone cannot authorize a new device.
 
 On the client Desktop:
 
 1. Open **Settings → Advanced**.
-2. Under **Library hosting**, select **Connect to a Volum server…**.
+2. Under **Library hosting**, choose **Connect…** next to **Connect to a Volum server**.
 3. Paste the complete pairing payload.
 4. Select **Pair and connect**.
 5. Verify the server name and connection status.
 
 The client stores its bearer token in the operating-system credential store. The webview does not receive it.
+
+## Share the library with your phone
+
+Generate another **Pair device** code on the NAS and [scan it on the phone](../companion/pair). Both clients read and write the same library. You can turn the laptop off and still reach the NAS from your phone.
+
+Choose [local project files](./managed-mirror) on Desktop and [offline projects](../companion/offline) on mobile independently. Server settings control writes. For `volumd`, check `VOLUM_ORGANIZATION_WRITES` for library edits and file uploads, and `VOLUM_PHOTO_UPLOADS` for photos.
 
 ## Remote capabilities
 
@@ -42,7 +48,7 @@ Some operations stay on the canonical machine:
 - adding or reconnecting linked roots;
 - scan administration and linked-to-managed conversion;
 - merge, split, primary-file changes, and duplicate cleanup;
-- package import or export and web-import ingestion;
+- project package import and export;
 - server backups and Companion host administration.
 
 The client hides unsupported controls and does not fall back to mutating its local library.
@@ -53,7 +59,7 @@ Open **Settings → Remote library** and choose **Use local library**. Volum ret
 
 The remote server remains configured until you choose **Forget server**, so you can switch back later without pairing again.
 
-To replace the configured server while remote mode is active, open **Settings → Remote library** and select **Connect to another server…**.
+To replace the configured server while remote mode is active, open **Settings → Remote library** and choose **Connect…** next to **Connect to another server**.
 
 This switch is intentionally unavailable after a completed NAS migration. The retired Desktop library is then a rollback copy, not a second writable library.
 

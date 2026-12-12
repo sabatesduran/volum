@@ -5,43 +5,56 @@ description: Make a Desktop library available to trusted mobile and Desktop clie
 
 # Companion Access
 
-Companion Access turns an existing Volum Desktop into the canonical host for trusted devices. It is disabled by default. **Tailscale** gives the Desktop app its own private Tailscale identity and MagicDNS address. **System Tailscale** uses an already installed Tailscale app. **Custom** listens on a private IP you choose and advertises a separate private HTTP or HTTPS URL.
+Use **Settings → Mobile access** to share a local Desktop library with trusted phones, tablets and other computers. Access starts disabled. A Desktop already using a remote library should pair new devices directly with the host.
 
-## Before you begin
+## Choose a connection
 
-For the easiest setup, install and sign in to [Tailscale](https://tailscale.com/) on each phone, tablet, or remote Desktop that will connect. Volum Desktop can join the tailnet itself, so the separate Tailscale desktop app is not required when the built-in **Tailscale** option is available.
+| Option | Use it when | Address to expect |
+| --- | --- | --- |
+| **Tailscale** | Volum should join your tailnet as a separate device | `http://volum.example-tailnet.ts.net` |
+| **System Tailscale** | The computer already runs Tailscale | `http://100.64.0.10:43821` |
+| **Cloudflare Tunnel** | You run `cloudflared` on this computer | `https://volum.example.com` |
+| **Custom** | You have a trusted LAN, VPN or another HTTPS proxy | A private HTTP or trusted HTTPS origin |
 
-The devices and Volum host must belong to a tailnet allowed by your Tailscale ACLs. Tailscale is recommended but not required: LAN, WireGuard, Twingate, ZeroTier, and trusted HTTPS routes are supported through Custom mode.
+### Built-in Tailscale
 
-## Enable access
+1. Install and connect Tailscale on the **client**. The host can join through Volum itself.
+2. Select **Tailscale** on the host. Optionally set the preferred hostname under **Advanced settings**.
+3. Choose **Sign in with browser**. Approve the Volum device in Tailscale. If your tailnet requires separate device approval, complete it in the admin console. Use **Reopen sign-in** if you closed the browser.
+4. Return to Volum and wait for **Available on your selected network**. Use the exact assigned address. Tailscale may add a suffix such as `-1` to avoid a name collision.
 
-1. Open **Settings** on the canonical Desktop.
-2. Open **Mobile access**. The page heading is **Companion Access**.
-3. Keep **Tailscale**, choose a preferred hostname, and select **Sign in to Tailscale**.
-4. Authorize the new Volum device in the browser. For manual setup instead, enter a Tailscale auth key and select **Connect using auth key** in step 3. If your tailnet requires device approval, approve the new device in the Tailscale admin console.
-5. Return to Volum and wait for **Available on your selected network**. Volum displays the assigned address, such as `http://volum.example-tailnet.ts.net`.
-6. Alternatively, choose **System Tailscale** to use the separately installed Tailscale app, or choose **Custom** and enter the private listener IP plus the URL clients will use.
+For unattended enrollment, expand **Use an auth key** and choose **Connect using auth key**. Volum keeps the node identity locally. Turning access off preserves that identity. **Sign out of Tailscale** removes it from this computer. Manage the node separately in the Tailscale admin console.
 
-Tailscale may add a suffix such as `volum-1` when the preferred hostname is already in use. Volum always advertises the address actually assigned. Embedded Tailscale is experimental and is shown only on platforms supported by the bundled Rust implementation. If it is unavailable, use System Tailscale or Custom. Volum refuses wildcard and public listener IPs. Public routes must use HTTPS.
+The built-in connection is experimental on Apple silicon Macs, Linux x86_64 and ARM64, and Windows x86_64. On Intel Macs and Windows ARM64, choose another connection. The embedded listener uses HTTP on port 80 inside Tailscale. Check [MagicDNS](https://tailscale.com/docs/features/magicdns) and the tailnet policy if a client cannot reach it.
 
-The embedded address currently uses HTTP inside the encrypted Tailscale tunnel. Do not expose it directly to the public internet.
+### System Tailscale
+
+Sign in and connect using the Tailscale app on both devices. Choose **System Tailscale → Save network settings** and turn on **Mobile access**. Volum reads the connected node from the Tailscale CLI. Use the port shown by Volum, which can differ from `43821` if that port is in use.
+
+### Cloudflare Tunnel
+
+Use a dedicated public hostname and a [Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/concepts/routing/) that you manage.
+
+1. Run `cloudflared` on the Desktop host. Route the hostname to the **HTTP** service `http://127.0.0.1:43821` on that machine.
+2. Select **Cloudflare Tunnel** in Volum. Enter just the public HTTPS address, such as `https://volum.example.com`. Leave out paths, credentials and query parameters.
+3. Choose **Save network settings** and turn on **Mobile access**. **Local listener ready** confirms that Volum is listening on loopback. Volum does not provision, launch or monitor the tunnel.
+4. On the client, check that `https://volum.example.com/identity` returns JSON. If you see HTML or a redirect, review [tunnel requirements](../server/networking#cloudflare-tunnel) before pairing.
+
+### Custom URL
+
+Enter a private IP assigned to this computer under **Listen on this private IP**. Enter the complete client URL under **Address clients will use**, for example `http://192.168.1.20:43821`. A reverse proxy can advertise a different HTTPS origin. Save the settings and turn on access. Wildcard listeners and public HTTP addresses are blocked.
 
 ## Choose write permissions
 
-**Allow organization changes** controls whether paired clients may change project organization and managed files.
-
-When enabled, supported clients can edit names, notes, favorites, tags, collections, custom fields, bills of materials, assembly steps, and approved uploads. When disabled, those actions are rejected by the server even if an older client still displays a control.
-
-Keep writes disabled when a device only needs browsing access.
+**Allow organization changes** controls edits to projects and documentation, plus managed file uploads. **Allow photo uploads** independently permits adding photos. Leave both disabled for browsing only.
 
 ## Pair a device
 
-1. Select **Pair a device**.
-2. Review or edit the connection address shown above the QR code.
-3. Leave the pairing dialog open and scan it in Volum on mobile, or copy the pairing payload into another Desktop.
-4. Complete pairing within five minutes.
+1. Choose **Pair a device**. Check the address and edit it if this client needs another route to the same host.
+2. Scan the QR code on mobile or choose **Copy pairing data** for another [Desktop](./remote-desktop). **Copy address** copies only the URL.
+3. Complete pairing within five minutes. Create a fresh code for each device.
 
-The payload works once. It contains the server identity, address, protocol range, and a temporary secret. It does not contain a permanent device token.
+The QR code and copied payload contain the same one-use secret. Share them only with the intended device. The client checks the server ID and protocol before exchanging the secret for a device token.
 
 ## Revoke a device
 

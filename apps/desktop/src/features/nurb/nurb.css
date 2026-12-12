@@ -1,0 +1,13 @@
+.nurb-card { text-align: left; padding: 0; background: transparent; cursor: pointer; }
+.nurb-preview { width: 100%; height: 100%; display: grid; place-items: center; overflow: hidden; background: var(--surface-subtle); color: var(--faint); }
+.nurb-preview > img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.tag-chips .nurb-badge { display: inline-flex; align-items: center; padding: 0 8px; height: 26px; border-radius: 14px; margin-right: 0; }
+.dialog .nurb-badge { margin-bottom: 10px; }
+.dialog:has(.nurb-caption) header { overflow-wrap: anywhere; user-select: text; }
+.dialog .nurb-preview { height: min(36vh, 300px); aspect-ratio: auto; }
+.nurb-caption { font-size: 12px; margin: 18px 0 9px; }
+.nurb-parts { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.nurb-parts > * { background: var(--surface-subtle); border-radius: 6px; font-size: 11px; padding: 7px 10px; overflow-wrap: anywhere; }
+.nurb-parts button[aria-pressed=true], .nurb-parts button:hover { color: var(--accent-ink); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
+.nurb-export { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 10px; border-top: 1px solid var(--border); background: none; padding: 10px 0; font-size: 12px; text-align: left; overflow-wrap: anywhere; }
+.nurb-export:hover { color: var(--accent-ink); }

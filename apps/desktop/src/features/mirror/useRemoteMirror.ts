@@ -27,15 +27,19 @@ function toggled(values: string[], id: string, enabled: boolean) {
 export function useRemoteMirror() {
   const queryClient = useQueryClient();
   const remote = backendMode() === "remote";
-  const enabled = remote && Boolean(currentBackendConnection()?.mirrorEnabled);
+  const connection = currentBackendConnection();
+  const enabled = remote && Boolean(connection?.mirrorEnabled);
+  const settingsKey = ["remote-mirror-settings", connection?.serverId];
+  const projectsKey = ["mirrored-projects", connection?.serverId];
   const settings = useQuery({
-    queryKey: ["remote-mirror-settings"],
+    queryKey: settingsKey,
     queryFn: getRemoteMirrorSettings,
     enabled: remote,
     staleTime: 30_000,
+    refetchInterval: enabled ? 30_000 : false,
   });
   const projects = useQuery({
-    queryKey: ["mirrored-projects"],
+    queryKey: [...projectsKey, settings.data?.lastSyncAt],
     queryFn: listMirroredProjects,
     enabled,
     retry: false,
@@ -49,8 +53,8 @@ export function useRemoteMirror() {
   );
   const refresh = async () => {
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["remote-mirror-settings"] }),
-      queryClient.invalidateQueries({ queryKey: ["mirrored-projects"] }),
+      queryClient.invalidateQueries({ queryKey: settingsKey }),
+      queryClient.invalidateQueries({ queryKey: projectsKey }),
       queryClient.invalidateQueries({ queryKey: ["backend-connection"] }),
     ]);
   };
@@ -58,11 +62,11 @@ export function useRemoteMirror() {
     setBusy(true);
     try {
       await setRemoteMirrorSelection(next);
-      queryClient.setQueryData<RemoteMirrorSettings>(["remote-mirror-settings"], (current) => current ? { ...current, ...next } : current);
+      queryClient.setQueryData<RemoteMirrorSettings>(settingsKey, (current) => current ? { ...current, ...next } : current);
       await syncRemoteMirror();
-      await refresh();
     } finally {
       setBusy(false);
+      await refresh();
     }
   };
   const keepProjects = async (projectIds: string[], keep: boolean) => {
@@ -98,20 +102,20 @@ export function useRemoteMirror() {
     setBusy(true);
     try {
       const next = await setRemoteMirrorMode(mode);
-      queryClient.setQueryData(["remote-mirror-settings"], next);
+      queryClient.setQueryData(settingsKey, next);
       await syncRemoteMirror();
-      await refresh();
     } finally {
       setBusy(false);
+      await refresh();
     }
   };
   const syncNow = async () => {
     setBusy(true);
     try {
       await syncRemoteMirror();
-      await refresh();
     } finally {
       setBusy(false);
+      await refresh();
     }
   };
   return {
@@ -119,6 +123,7 @@ export function useRemoteMirror() {
     enabled,
     settings: settings.data,
     projects: projects.data ?? [],
+    error: settings.error ?? projects.error,
     availableProjectIds,
     busy,
     keepProjects,

@@ -8,7 +8,7 @@ import {
 } from "react";
 import {
   PHOTO_ROOM_FORMATS, clampPhotoRoomDocument, createPhotoRoomDocument, createTextLayer,
-  photoRoomFormat, photoRoomModelOrientation, photoRoomRotationFromDrag,
+  photoRoomFormat, photoRoomGradientLine, photoRoomModelOrientation, photoRoomRotationFromDrag, photoRoomStageSize,
   photoRoomTextRotationFromPointer, photoRoomTextScaleFromPointer,
   photoRoomTextTransformFromGesture, safePhotoRoomFilename, type PhotoRoomAnimationType,
   type PhotoRoomDocument, type PhotoRoomPoint, type PhotoRoomQuaternion,
@@ -21,6 +21,7 @@ export interface PhotoRoomModelOptions {
   orientation: PhotoRoomQuaternion;
   interactionEnabled: boolean;
   resetSignal: number;
+  onStatus: (status: "loading" | "ready" | "error", message?: string) => void;
 }
 
 export interface PhotoRoomPreparedMedia {
@@ -33,9 +34,10 @@ interface PhotoRoomEditorProps {
   title: string;
   mobile?: boolean;
   canSaveToProject?: boolean;
+  canSetCover?: boolean;
   renderModel: (options: PhotoRoomModelOptions) => ReactNode;
   onClose: () => void;
-  onDeliver: (media: PhotoRoomPreparedMedia) => Promise<void>;
+  onDeliver: (media: PhotoRoomPreparedMedia) => Promise<boolean>;
   onSaveToProject?: (file: File, useAsCover: boolean) => Promise<void>;
   translate?: (value: string, parameters?: Record<string, string | number>) => string;
 }
@@ -101,6 +103,11 @@ function canvasBlob(canvas: HTMLCanvasElement, type: string, quality?: number) {
 }
 
 const imageCache = new Map<string, Promise<HTMLImageElement>>();
+function releasePhoto(url: string) {
+  imageCache.delete(url);
+  URL.revokeObjectURL(url);
+}
+
 function loadImage(url: string) {
   const cached = imageCache.get(url);
   if (cached) return cached;
@@ -123,25 +130,48 @@ function fontFamily(layer: PhotoRoomTextLayer) {
 function wrapText(context: CanvasRenderingContext2D, text: string, maxWidth: number) {
   const output: string[] = [];
   for (const paragraph of text.split("\n")) {
-    const words = paragraph.split(/\s+/).filter(Boolean);
-    if (!words.length) { output.push(""); continue; }
-    let line = words[0];
-    for (const word of words.slice(1)) {
-      const candidate = `${line} ${word}`;
-      if (context.measureText(candidate).width <= maxWidth) line = candidate;
-      else { output.push(line); line = word; }
+    let line = "";
+    for (const word of paragraph.match(/\s+|\S+/g) ?? []) {
+      if (!word.trim() || context.measureText(line + word).width <= maxWidth) {
+        line += word;
+        continue;
+      }
+      if (line.trim()) output.push(line.trimEnd());
+      line = "";
+      for (const character of word) {
+        if (line && context.measureText(line + character).width > maxWidth) {
+          output.push(line);
+          line = "";
+        }
+        line += character;
+      }
     }
-    output.push(line);
+    output.push(line.trimEnd());
   }
   return output;
+}
+
+// Measure at output resolution so a change in panel height can't reflow a title.
+function layoutText(layers: PhotoRoomTextLayer[], { width, height }: ReturnType<typeof photoRoomFormat>, context: CanvasRenderingContext2D | null) {
+  return layers.map((layer) => {
+    const fontSize = layer.fontSize * Math.min(width, height);
+    const font = `${layer.fontWeight} ${fontSize}px ${fontFamily(layer)}`;
+    if (context) context.font = font;
+    const lines = context ? wrapText(context, layer.text, layer.maxWidth * width / layer.scale) : layer.text.split("\n");
+    return { ...layer, lines, fontSize, font };
+  });
 }
 
 async function drawComposition(
   canvas: HTMLCanvasElement,
   document: PhotoRoomDocument,
   modelCanvas: HTMLCanvasElement | null,
+  texts: ReturnType<typeof layoutText>,
 ) {
   const format = photoRoomFormat(document.format);
+  if (!modelCanvas || modelCanvas.width !== format.width || modelCanvas.height !== format.height) {
+    throw new Error("This model could not be displayed.");
+  }
   if (canvas.width !== format.width || canvas.height !== format.height) {
     canvas.width = format.width;
     canvas.height = format.height;
@@ -153,16 +183,7 @@ async function drawComposition(
     context.fillStyle = document.background.color;
     context.fillRect(0, 0, format.width, format.height);
   } else if (document.background.type === "gradient") {
-    const radians = document.background.angle * Math.PI / 180;
-    const centerX = format.width / 2;
-    const centerY = format.height / 2;
-    const radius = Math.abs(format.width * Math.cos(radians)) + Math.abs(format.height * Math.sin(radians));
-    const gradient = context.createLinearGradient(
-      centerX - Math.cos(radians) * radius / 2,
-      centerY - Math.sin(radians) * radius / 2,
-      centerX + Math.cos(radians) * radius / 2,
-      centerY + Math.sin(radians) * radius / 2,
-    );
+    const gradient = context.createLinearGradient(...photoRoomGradientLine(format, document.background.angle));
     gradient.addColorStop(0, document.background.from);
     gradient.addColorStop(1, document.background.to);
     context.fillStyle = gradient;
@@ -175,27 +196,23 @@ async function drawComposition(
     context.drawImage(image, (format.width - width) / 2, (format.height - height) / 2, width, height);
   }
 
-  if (modelCanvas && modelCanvas.width > 0 && modelCanvas.height > 0) {
-    context.save();
-    context.translate(document.model.x * format.width, document.model.y * format.height);
-    context.rotate(document.model.rotation * Math.PI / 180);
-    context.scale(document.model.scale, document.model.scale);
-    context.drawImage(modelCanvas, -format.width / 2, -format.height / 2, format.width, format.height);
-    context.restore();
-  }
+  context.save();
+  context.translate(document.model.x * format.width, document.model.y * format.height);
+  context.rotate(document.model.rotation * Math.PI / 180);
+  context.scale(document.model.scale, document.model.scale);
+  context.drawImage(modelCanvas, -format.width / 2, -format.height / 2);
+  context.restore();
 
-  const shortSide = Math.min(format.width, format.height);
-  for (const layer of document.texts) {
-    const fontSize = layer.fontSize * shortSide;
+  for (const layer of texts) {
+    const { fontSize, lines } = layer;
     context.save();
     context.translate(layer.x * format.width, layer.y * format.height);
     context.rotate(layer.rotation * Math.PI / 180);
     context.scale(layer.scale, layer.scale);
-    context.font = `${layer.fontWeight} ${fontSize}px ${fontFamily(layer)}`;
+    context.font = layer.font;
     context.textAlign = "center";
     context.textBaseline = "middle";
     context.lineJoin = "round";
-    const lines = wrapText(context, layer.text || " ", layer.maxWidth * format.width / layer.scale);
     const lineHeight = fontSize * 1.08;
     const totalHeight = lines.length * lineHeight;
     lines.forEach((line, index) => {
@@ -290,7 +307,7 @@ async function encodeMp4(
   return new Blob([target.buffer], { type: "video/mp4" });
 }
 
-export function PhotoRoomEditor({ title, mobile = false, canSaveToProject = false, renderModel, onClose, onDeliver, onSaveToProject, translate }: PhotoRoomEditorProps) {
+export function PhotoRoomEditor({ title, mobile = false, canSaveToProject = false, canSetCover = true, renderModel, onClose, onDeliver, onSaveToProject, translate }: PhotoRoomEditorProps) {
   const tr = useCallback((value: string, parameters?: Record<string, string | number>) => {
     if (translate) return translate(value, parameters);
     return Object.entries(parameters ?? {}).reduce(
@@ -307,7 +324,13 @@ export function PhotoRoomEditor({ title, mobile = false, canSaveToProject = fals
   const [selectedTextId, setSelectedTextId] = useState<string>();
   const [modelMode, setModelMode] = useState<ModelMode>("turntable");
   const [resetSignal, setResetSignal] = useState(0);
-  const [stageSize, setStageSize] = useState({ width: 1, height: 1 });
+  const [stageArea, setStageArea] = useState({ width: 1, height: 1 });
+  const [modelStatus, setModelStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [modelError, setModelError] = useState("");
+  const onModelStatus = useCallback((status: typeof modelStatus, message = "") => {
+    setModelStatus(status);
+    setModelError(message);
+  }, []);
   const [animationProgress, setAnimationProgress] = useState(0);
   const [orientationOverride, setOrientationOverride] = useState<PhotoRoomQuaternion>();
   const [previewing, setPreviewing] = useState(false);
@@ -315,10 +338,12 @@ export function PhotoRoomEditor({ title, mobile = false, canSaveToProject = fals
   const [progress, setProgress] = useState(0);
   const [prepared, setPrepared] = useState<PhotoRoomPreparedMedia>();
   const [delivering, setDelivering] = useState(false);
+  const [delivered, setDelivered] = useState(false);
   const [savingProject, setSavingProject] = useState(false);
   const [useAsCover, setUseAsCover] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const stageAreaRef = useRef<HTMLElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const modelRootRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLElement>(null);
@@ -329,30 +354,51 @@ export function PhotoRoomEditor({ title, mobile = false, canSaveToProject = fals
   const rotationGestureRef = useRef<RotationGestureState | undefined>(undefined);
   const textHandleGestureRef = useRef<TextHandleGestureState | undefined>(undefined);
   const abortRef = useRef<AbortController | undefined>(undefined);
-  const photoUrlRef = useRef<string | undefined>(undefined);
+  const photoUrls = useRef(new Set<string>());
   const controlBeforeRef = useRef<PhotoRoomDocument | undefined>(undefined);
 
   documentRef.current = document;
   const format = photoRoomFormat(document.format);
+  const [measureContext] = useState(() => window.document.createElement("canvas").getContext("2d"));
+  const texts = useMemo(() => layoutText(document.texts, format, measureContext), [document.texts, format, measureContext]);
+  const stageSize = photoRoomStageSize(format, stageArea);
+  const cleanPreview = tool === "export" || previewing || Boolean(preparing);
+  const exportDisabled = modelStatus !== "ready" || Boolean(preparing) || delivering || savingProject;
   const selectedText = document.texts.find((text) => text.id === selectedTextId);
 
   useEffect(() => {
-    const stage = stageRef.current;
-    if (!stage) return;
-    const update = () => setStageSize({ width: stage.clientWidth || 1, height: stage.clientHeight || 1 });
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(stage);
+    const area = stageAreaRef.current;
+    if (!area) return;
+    const observer = new ResizeObserver(([{ contentRect }]) => {
+      setStageArea({ width: contentRect.width, height: contentRect.height });
+    });
+    observer.observe(area);
     return () => observer.disconnect();
-  }, [format.id]);
+  }, []);
 
   useEffect(() => {
     if (panelRef.current) panelRef.current.scrollTop = 0;
   }, [tool]);
 
-  useEffect(() => () => {
-    if (photoUrlRef.current) URL.revokeObjectURL(photoUrlRef.current);
-    abortRef.current?.abort();
+  useEffect(() => {
+    // A previous or undone photo can still become the background again.
+    const retained = new Set([document, ...past, ...future].flatMap(({ background }) =>
+      background.type === "photo" ? [background.url] : [],
+    ));
+    for (const url of photoUrls.current) {
+      if (retained.has(url)) continue;
+      releasePhoto(url);
+      photoUrls.current.delete(url);
+    }
+  }, [document.background, past, future]);
+
+  useEffect(() => {
+    const urls = photoUrls.current;
+    return () => {
+      urls.forEach(releasePhoto);
+      urls.clear();
+      abortRef.current?.abort();
+    };
   }, []);
 
   useEffect(() => {
@@ -375,12 +421,12 @@ export function PhotoRoomEditor({ title, mobile = false, canSaveToProject = fals
   }, []);
 
   const commit = useCallback((update: (current: PhotoRoomDocument) => PhotoRoomDocument) => {
-    setDocument((current) => {
-      const next = clampPhotoRoomDocument(update(current));
-      setPast((history) => [...history.slice(-49), cloneDocument(current)]);
-      setFuture([]);
-      return next;
-    });
+    const current = documentRef.current;
+    const next = clampPhotoRoomDocument(update(current));
+    if (JSON.stringify(current) === JSON.stringify(next)) return;
+    setPast((history) => [...history.slice(-49), current]);
+    setFuture([]);
+    setDocument(next);
     clearPrepared();
   }, [clearPrepared]);
 
@@ -642,9 +688,8 @@ export function PhotoRoomEditor({ title, mobile = false, canSaveToProject = fals
 
   const chooseBackgroundPhoto = (file?: File) => {
     if (!file) return;
-    if (photoUrlRef.current) URL.revokeObjectURL(photoUrlRef.current);
     const url = URL.createObjectURL(file);
-    photoUrlRef.current = url;
+    photoUrls.current.add(url);
     commit((current) => ({ ...current, background: { type: "photo", url, name: file.name } }));
   };
 
@@ -668,9 +713,10 @@ export function PhotoRoomEditor({ title, mobile = false, canSaveToProject = fals
 
   const modelCanvas = () => modelRootRef.current?.querySelector("canvas") ?? null;
   const deliverMedia = async (media: PhotoRoomPreparedMedia) => {
-    setDelivering(true); setError("");
+    setDelivering(true); setError(""); setMessage("");
     try {
-      await onDeliver(media);
+      if (!await onDeliver(media)) return;
+      setDelivered(true);
       setMessage(tr(media.kind === "video" ? "Video sent successfully." : "Photo sent successfully."));
     } catch (reason) {
       if (!(reason instanceof DOMException && reason.name === "AbortError")) setError(tr(reason instanceof Error ? reason.message : String(reason)));
@@ -686,10 +732,11 @@ export function PhotoRoomEditor({ title, mobile = false, canSaveToProject = fals
     setPreparing("photo"); setError(""); setMessage(""); setProgress(0);
     try {
       await nextPaint();
-      await drawComposition(canvas, snapshot, modelCanvas());
+      await drawComposition(canvas, snapshot, modelCanvas(), texts);
       const blob = await canvasBlob(canvas, "image/jpeg", 0.94);
       const name = `${safePhotoRoomFilename(title)}-${snapshot.format}.jpg`;
       const media: PhotoRoomPreparedMedia = { kind: "photo", file: new File([blob], name, { type: "image/jpeg" }) };
+      setDelivered(false);
       setPrepared(media);
       setPreparing(undefined);
       await deliverMedia(media);
@@ -707,7 +754,7 @@ export function PhotoRoomEditor({ title, mobile = false, canSaveToProject = fals
     setOrientationOverride(photoRoomModelOrientation(snapshot.model, snapshot.animation, 0));
     try {
       await nextPaint();
-      await drawComposition(canvas, snapshot, modelCanvas());
+      await drawComposition(canvas, snapshot, modelCanvas(), texts);
       const posterBlob = await canvasBlob(canvas, "image/jpeg", 0.94);
       const baseName = safePhotoRoomFilename(title);
       const poster = new File([posterBlob], `${baseName}-${snapshot.format}-poster.jpg`, { type: "image/jpeg" });
@@ -719,14 +766,15 @@ export function PhotoRoomEditor({ title, mobile = false, canSaveToProject = fals
           setAnimationProgress(frameProgress);
           setOrientationOverride(photoRoomModelOrientation(snapshot.model, snapshot.animation, frameProgress));
           await nextPaint();
-          await drawComposition(canvas, snapshot, modelCanvas());
+          await drawComposition(canvas, snapshot, modelCanvas(), texts);
         },
         setProgress,
         controller.signal,
       );
       setAnimationProgress(0);
+      if (controller.signal.aborted) return;
+      setDelivered(false);
       setPrepared({ kind: "video", file: new File([videoBlob], `${baseName}-${snapshot.format}.mp4`, { type: "video/mp4" }), poster });
-      setMessage(tr("MP4 ready. Share it now or save its poster to the project."));
     } catch (reason) {
       if (!(reason instanceof DOMException && reason.name === "AbortError")) setError(tr(reason instanceof Error ? reason.message : String(reason)));
     } finally {
@@ -738,16 +786,11 @@ export function PhotoRoomEditor({ title, mobile = false, canSaveToProject = fals
     }
   };
 
-  const deliver = async () => {
-    if (!prepared) return;
-    await deliverMedia(prepared);
-  };
-
   const saveProject = async () => {
     if (!prepared || !onSaveToProject) return;
     setSavingProject(true); setError("");
     try {
-      await onSaveToProject(prepared.kind === "video" ? prepared.poster! : prepared.file, useAsCover);
+      await onSaveToProject(prepared.kind === "video" ? prepared.poster! : prepared.file, canSetCover && useAsCover);
       setMessage(tr(prepared.kind === "video" ? "Poster added to the project." : "Photo added to the project."));
     } catch (reason) { setError(tr(reason instanceof Error ? reason.message : String(reason))); }
     finally { setSavingProject(false); }
@@ -759,9 +802,11 @@ export function PhotoRoomEditor({ title, mobile = false, canSaveToProject = fals
     return { backgroundImage: `url(${document.background.url})`, backgroundSize: "cover", backgroundPosition: "center" };
   }, [document.background]);
 
+  // Keep the WebGL buffer at output resolution even while the tools resize the preview.
   const modelStyle: CSSProperties = {
+    width: format.width, height: format.height,
     left: `${document.model.x * 100}%`, top: `${document.model.y * 100}%`,
-    transform: `translate(-50%, -50%) rotate(${document.model.rotation}deg) scale(${document.model.scale})`,
+    transform: `translate(-50%, -50%) rotate(${document.model.rotation}deg) scale(${stageSize.scale * document.model.scale})`,
   };
   const modelOrientation = orientationOverride ?? photoRoomModelOrientation(
     document.model,
@@ -804,6 +849,11 @@ export function PhotoRoomEditor({ title, mobile = false, canSaveToProject = fals
   };
 
   const selectTool = (nextTool: Tool) => {
+    if (preparing) return;
+    if (nextTool !== "animate") {
+      setPreviewing(false);
+      setAnimationProgress(0);
+    }
     setTool(nextTool);
     if (mobile) setPanelExpanded(true);
   };
@@ -852,22 +902,28 @@ export function PhotoRoomEditor({ title, mobile = false, canSaveToProject = fals
       <button className="photo-room__preview-button" onClick={() => { setOrientationOverride(undefined); setAnimationProgress(0); setPreviewing((value) => !value); }}>{previewing ? <Square /> : <Play />}{previewing ? tr("Stop preview") : tr("Preview {animation}", { animation: tr(activeAnimation.label).toLocaleLowerCase() })}</button>
       <p className="photo-room__help">{tr("Animation starts from your saved model pose and exports as a silent 1080p H.264 MP4 at 30 fps.")}</p>
     </div>;
+    const deliverButton = prepared && <button className="photo-room__export-action" disabled={exportDisabled} onClick={() => void deliverMedia(prepared)}>
+      {delivering ? <LoaderCircle className="spin" /> : mobile ? <Share2 /> : <Download />}
+      {tr(delivering ? "Opening…" : delivered ? (mobile ? "Share again" : "Save again") : (mobile ? "Share" : "Save"))}
+    </button>;
     return <div className="photo-room__panel-stack photo-room__export-panel">
       <section className="photo-room__export-choice is-photo">
         <header>
           <span className="photo-room__export-icon"><ImageIcon /></span>
-          <div><small>{tr("Instant export")}</small><strong>{tr("Photo")}</strong><p>{tr(format.label)} · {format.width} × {format.height} JPEG</p></div>
+          <div><small>{tr("Instant export")}</small><strong>{tr("Photo")}</strong><p>{format.width} × {format.height} JPEG</p></div>
         </header>
-        <button className="photo-room__export-action" disabled={Boolean(preparing) || delivering} onClick={() => void preparePhoto()}>{preparing === "photo" || delivering ? <LoaderCircle className="spin" /> : mobile ? <Share2 /> : <Download />}{tr(preparing === "photo" ? "Rendering…" : delivering ? "Opening…" : mobile ? "Share photo" : "Save photo")}</button>
+        {prepared?.kind === "photo" ? deliverButton : <button className="photo-room__export-action" disabled={exportDisabled} onClick={() => void preparePhoto()}>
+          {preparing === "photo" ? <LoaderCircle className="spin" /> : mobile ? <Share2 /> : <Download />}
+          {tr(preparing === "photo" ? "Rendering…" : mobile ? "Share photo" : "Save photo")}
+        </button>}
       </section>
 
       <section className={`photo-room__export-choice is-video ${preparing === "video" ? "is-rendering" : ""}`}>
         <header>
           <span className="photo-room__export-icon"><Play /></span>
           <div><small>{tr("Animated export")}</small><strong>{tr("{animation} video", { animation: tr(activeAnimation.label) })}</strong><p>{tr("Silent H.264 MP4")}</p></div>
-          <em>{document.animation.duration}s</em>
         </header>
-        <div className="photo-room__video-specs" aria-label={tr("Video export details")}><span>{tr(format.label)}</span><span>1080p</span><span>{tr("{count} sec", { count: document.animation.duration })}</span></div>
+        <div className="photo-room__video-specs" aria-label={tr("Video export details")}><span>{format.width} × {format.height}</span><span>{tr("{count} sec", { count: document.animation.duration })}</span></div>
         {preparing === "video"
           ? <div className="photo-room__video-progress" role="status" aria-live="polite">
             <div><strong>{tr("Rendering video")}</strong><span>{Math.round(progress * 100)}%</span></div>
@@ -875,12 +931,19 @@ export function PhotoRoomEditor({ title, mobile = false, canSaveToProject = fals
             <p>{tr("Keep Photo Room open while each frame is encoded.")}</p>
             <button onClick={() => abortRef.current?.abort()}><X />{tr("Cancel render")}</button>
           </div>
-          : <button className="photo-room__export-action" disabled={Boolean(preparing) || delivering} onClick={() => void prepareVideo()}><Sparkles />{tr("Render MP4")}</button>}
+          : prepared?.kind === "video" ? deliverButton
+          : <button className="photo-room__export-action" disabled={exportDisabled} onClick={() => void prepareVideo()}><Sparkles />{tr("Render MP4")}</button>}
       </section>
 
-      {prepared && <section className="photo-room__ready"><header><Check /><div><strong>{prepared.file.name}</strong><small>{(prepared.file.size / 1024 / 1024).toFixed(1)} MB</small></div></header><button className="is-primary" disabled={delivering} onClick={() => void deliver()}>{delivering ? <LoaderCircle className="spin" /> : mobile ? <Share2 /> : <Download />}{tr(mobile ? "Share again" : "Save again")}</button>{canSaveToProject && onSaveToProject && <><label className="photo-room__cover-toggle"><input type="checkbox" checked={useAsCover} onChange={(event) => setUseAsCover(event.target.checked)} /><span>{tr("Use as project cover")}</span></label><button disabled={savingProject} onClick={() => void saveProject()}>{savingProject ? <LoaderCircle className="spin" /> : <Plus />}{tr(prepared.kind === "video" ? "Add poster to project" : "Add photo to project")}</button></>}</section>}
-      {message && <p className="photo-room__message is-success"><Check />{message}</p>}
-      {error && <p className="photo-room__message is-error">{error}</p>}
+      {prepared && !preparing && <section className="photo-room__ready">
+        <header role="status"><Check /><div><strong>{prepared.file.name}</strong><small>{(prepared.file.size / 1024 / 1024).toFixed(1)} MB</small></div></header>
+        {canSaveToProject && onSaveToProject && <>
+          {canSetCover && <label className="photo-room__cover-toggle"><input type="checkbox" checked={useAsCover} onChange={(event) => setUseAsCover(event.target.checked)} /><span>{tr("Use as project cover")}</span></label>}
+          <button disabled={exportDisabled} onClick={() => void saveProject()}>{savingProject ? <LoaderCircle className="spin" /> : <Plus />}{tr(prepared.kind === "video" ? "Add poster to project" : "Add photo to project")}</button>
+        </>}
+      </section>}
+      {message && <p role="status" className="photo-room__message is-success"><Check />{message}</p>}
+      {error && <p role="alert" className="photo-room__message is-error">{error}</p>}
     </div>;
   };
 
@@ -901,28 +964,31 @@ export function PhotoRoomEditor({ title, mobile = false, canSaveToProject = fals
     ];
 
   return <div className={`photo-room ${mobile ? "photo-room--mobile" : ""}`}>
-    <header className="photo-room__header"><button className="photo-room__back" onClick={onClose} aria-label={tr("Close Photo Room")}><ArrowLeft /></button><div><span>{tr("PHOTO ROOM")}</span><strong>{title}</strong></div><div className="photo-room__history"><button disabled={!past.length} onClick={undo} aria-label={tr("Undo")}><Undo2 /></button><button disabled={!future.length} onClick={redo} aria-label={tr("Redo")}><Redo2 /></button><button className="photo-room__export-shortcut" onClick={() => selectTool("export")}>{mobile ? <span>{tr("Done")}</span> : <><Share2 /><span>{tr("Export")}</span></>}</button></div></header>
+    <header className="photo-room__header"><button className="photo-room__back" data-mobile-back={mobile || undefined} onClick={onClose} aria-label={tr("Close Photo Room")}><ArrowLeft /></button><div><span>{tr("PHOTO ROOM")}</span><strong>{title}</strong></div><div className="photo-room__history"><button disabled={!past.length || Boolean(preparing)} onClick={undo} aria-label={tr("Undo")}><Undo2 /></button><button disabled={!future.length || Boolean(preparing)} onClick={redo} aria-label={tr("Redo")}><Redo2 /></button><button className="photo-room__export-shortcut" disabled={Boolean(preparing)} onClick={() => selectTool("export")}>{mobile ? <span>{tr("Done")}</span> : <><Share2 /><span>{tr("Export")}</span></>}</button></div></header>
     <div className="photo-room__workspace">
-      <nav className="photo-room__tools">{tools.map((item) => <button key={item.id} className={tool === item.id ? "is-active" : ""} onClick={() => selectTool(item.id)}>{item.icon}<span>{item.label}</span></button>)}{!mobile && <button className={tool === "export" ? "is-active photo-room__tool-export" : "photo-room__tool-export"} onClick={() => selectTool("export")}><Share2 /><span>{tr("Export")}</span></button>}</nav>
-      <main className="photo-room__stage-area" onPointerDown={() => setSelectedTextId(undefined)}>
-        <div ref={stageRef} className="photo-room__stage" style={{ aspectRatio: `${format.width}/${format.height}`, ...backgroundStyle }}>
-          <div ref={modelRootRef} className={`photo-room__model is-${modelMode}`} style={modelStyle}>{renderModel({ capture: true, orientation: modelOrientation, interactionEnabled: false, resetSignal })}</div>
-          {(!mobile || tool === "model") && modelMode === "arrange" && !preparing && !previewing && <div className="photo-room__model-hit" onPointerDown={(event) => beginGesture(event, "model")} onPointerMove={moveGesture} onPointerUp={endGesture} onPointerCancel={endGesture} />}
-          {(!mobile || tool === "model") && modelMode !== "arrange" && !preparing && !previewing && <div className={`photo-room__model-rotation-hit is-${modelMode}`} role="slider" aria-label={tr(modelMode === "turntable" ? "Rotate model horizontally" : "Rotate model freely")} aria-valuemin={-180} aria-valuemax={180} aria-valuenow={yawDegrees} tabIndex={0} onKeyDown={(event) => nudgeModelRotation(event, modelMode)} onPointerDown={(event) => beginRotationGesture(event, modelMode)} onPointerMove={moveRotationGesture} onPointerUp={endRotationGesture} onPointerCancel={endRotationGesture} />}
-          {document.texts.map((text) => {
-            const showChrome = selectedTextId === text.id && !previewing && !preparing;
-            return <div key={text.id} className={`photo-room__text ${showChrome ? "is-selected" : ""} ${previewing || preparing ? "is-locked" : ""} is-${text.style}`} style={{ left: `${text.x * 100}%`, top: `${text.y * 100}%`, maxWidth: `${text.maxWidth * 100}%`, color: text.color, fontFamily: fontFamily(text), fontWeight: text.fontWeight, fontSize: `${text.fontSize * Math.min(stageSize.width, stageSize.height)}px`, transform: `translate(-50%, -50%) rotate(${text.rotation}deg) scale(${text.scale})` }} onDoubleClick={() => editText(text.id)} onPointerDown={(event) => beginGesture(event, text.id)} onPointerMove={moveGesture} onPointerUp={endGesture} onPointerCancel={endGesture}>
-              <span className="photo-room__text-content">{text.text || tr("Text")}</span>
+      <nav className="photo-room__tools">{tools.map((item) => <button key={item.id} disabled={Boolean(preparing)} className={tool === item.id ? "is-active" : ""} onClick={() => selectTool(item.id)}>{item.icon}<span>{item.label}</span></button>)}{!mobile && <button disabled={Boolean(preparing)} className={tool === "export" ? "is-active photo-room__tool-export" : "photo-room__tool-export"} onClick={() => selectTool("export")}><Share2 /><span>{tr("Export")}</span></button>}</nav>
+      <main ref={stageAreaRef} className="photo-room__stage-area" onPointerDown={() => setSelectedTextId(undefined)}>
+        <div ref={stageRef} className="photo-room__stage" style={{ width: stageSize.width, height: stageSize.height, ...backgroundStyle }}>
+          <div ref={modelRootRef} className={`photo-room__model is-${modelMode}`} style={modelStyle}>{renderModel({ capture: true, orientation: modelOrientation, interactionEnabled: false, resetSignal, onStatus: onModelStatus })}</div>
+          {(!mobile || tool === "model") && modelMode === "arrange" && !cleanPreview && <div className="photo-room__model-hit" onPointerDown={(event) => beginGesture(event, "model")} onPointerMove={moveGesture} onPointerUp={endGesture} onPointerCancel={endGesture} />}
+          {(!mobile || tool === "model") && modelMode !== "arrange" && !cleanPreview && <div className={`photo-room__model-rotation-hit is-${modelMode}`} role="slider" aria-label={tr(modelMode === "turntable" ? "Rotate model horizontally" : "Rotate model freely")} aria-valuemin={-180} aria-valuemax={180} aria-valuenow={yawDegrees} tabIndex={0} onKeyDown={(event) => nudgeModelRotation(event, modelMode)} onPointerDown={(event) => beginRotationGesture(event, modelMode)} onPointerMove={moveRotationGesture} onPointerUp={endRotationGesture} onPointerCancel={endRotationGesture} />}
+          {texts.map((text) => {
+            const showChrome = selectedTextId === text.id && !cleanPreview;
+            return <div key={text.id} className={`photo-room__text ${showChrome ? "is-selected" : ""} ${cleanPreview ? "is-locked" : ""} is-${text.style}`} style={{ left: `${text.x * 100}%`, top: `${text.y * 100}%`, width: "max-content", color: text.color, fontFamily: fontFamily(text), fontWeight: text.fontWeight, fontSize: `${text.fontSize * stageSize.scale}px`, transform: `translate(-50%, -50%) rotate(${text.rotation}deg) scale(${text.scale})` }} onDoubleClick={() => editText(text.id)} onPointerDown={(event) => beginGesture(event, text.id)} onPointerMove={moveGesture} onPointerUp={endGesture} onPointerCancel={endGesture}>
+              <span className="photo-room__text-content">{text.text ? text.lines.join("\n") : cleanPreview ? "" : tr("Text")}</span>
               {showChrome && <>
                 <button className="photo-room__text-handle photo-room__text-rotate" style={{ top: `${-34 / text.scale}px`, transform: `translate(-50%, -50%) scale(${1 / text.scale})` }} aria-label={tr("Rotate text")} onPointerDown={(event) => beginTextHandleGesture(event, text, "rotate")} onPointerMove={moveTextHandleGesture} onPointerUp={endTextHandleGesture} onPointerCancel={endTextHandleGesture}><RotateCw /></button>
                 <button className="photo-room__text-handle photo-room__text-resize" style={{ right: `${-12 / text.scale}px`, bottom: `${-12 / text.scale}px`, transform: `translate(50%, 50%) scale(${1 / text.scale})` }} aria-label={tr("Resize text")} onPointerDown={(event) => beginTextHandleGesture(event, text, "resize")} onPointerMove={moveTextHandleGesture} onPointerUp={endTextHandleGesture} onPointerCancel={endTextHandleGesture}><Maximize2 /></button>
               </>}
             </div>;
           })}
-          {document.format === "story" && !previewing && !preparing && <div className="photo-room__safe-zone" aria-hidden="true"><span>{tr("Keep important content inside this area")}</span></div>}
+          {document.format === "story" && !cleanPreview && <div className="photo-room__safe-zone" aria-hidden="true"><span>{tr("Keep important content inside this area")}</span></div>}
           {previewing && <div className="photo-room__animation-badge" aria-live="polite"><span className={`is-${document.animation.type}`} aria-hidden="true" />{tr(activeAnimation.label)}</div>}
         </div>
-        <button className="photo-room__stage-caption" onPointerDown={(event) => event.stopPropagation()} onClick={() => selectTool("format")} aria-label={tr("Change format. {format}, {detail}", { format: tr(format.label), detail: tr(format.detail) })}><span>{tr(format.label)}</span><small>{tr(format.detail)}</small></button>
+        {modelStatus !== "ready" && <div className="photo-room__model-status" role={modelStatus === "loading" ? "status" : "alert"}>
+          {modelStatus === "loading" ? <><LoaderCircle className="spin" />{tr("Preparing 3D model…")}</> : tr(modelError || "This model could not be displayed.")}
+        </div>}
+        <button className="photo-room__stage-caption" disabled={Boolean(preparing)} onPointerDown={(event) => event.stopPropagation()} onClick={() => selectTool("format")} aria-label={tr("Change format. {format}, {detail}", { format: tr(format.label), detail: tr(format.detail) })}><span>{tr(format.label)}</span><small>{tr(format.detail)}</small></button>
       </main>
       <aside ref={panelRef} className={`photo-room__panel${mobile && !panelExpanded ? " is-collapsed" : ""}${tool === "export" ? " is-export" : ""}`}><header><div><span>{tr("EDIT")}</span><h2>{tr(tool === "format" ? "Choose a format" : tool === "background" ? "Set the scene" : tool === "model" ? "Position the model" : tool === "text" ? "Style text" : tool === "animate" ? "Animate the model" : "Export")}</h2></div>{mobile && <button className="photo-room__panel-toggle" aria-label={tr(panelExpanded ? "Collapse controls" : "Expand controls")} aria-expanded={panelExpanded} onClick={() => setPanelExpanded((expanded) => !expanded)}><ChevronDown /></button>}</header>{renderPanel()}</aside>
     </div>

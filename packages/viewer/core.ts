@@ -144,7 +144,7 @@ export function viewerObjectBounds(object: THREE.Object3D, objectId: number) {
   return output;
 }
 
-export function parseViewerMesh(buffer: ArrayBuffer, translate: ViewerTranslate = identity): THREE.Object3D {
+export function parseViewerMesh(buffer: ArrayBuffer, translate: ViewerTranslate = identity, { buildBoundsTree = true } = {}): THREE.Object3D {
   if (buffer.byteLength < 12) throw new Error(translate("The viewer received an incomplete model."));
   const version = String.fromCharCode(...new Uint8Array(buffer, 0, 4));
   if (version !== "VLM1" && version !== "VLM2" && version !== "VLM3" && version !== "VLM4" && version !== "VLM5") throw new Error(translate("The viewer received an unsupported model payload."));
@@ -205,7 +205,7 @@ export function parseViewerMesh(buffer: ArrayBuffer, translate: ViewerTranslate 
   if (version === "VLM1") {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-    geometry.setAttribute("volum_object_id", new THREE.BufferAttribute(new Float32Array(vertexCount), 1));
+    geometry.setAttribute("volum_object_id", new THREE.BufferAttribute(new Uint8Array(vertexCount), 1));
     geometry.setIndex(new THREE.BufferAttribute(indices, 1));
     geometry.computeBoundingBox();
     geometry.computeBoundingSphere();
@@ -214,41 +214,41 @@ export function parseViewerMesh(buffer: ArrayBuffer, translate: ViewerTranslate 
   const colors = new Uint8Array(buffer, colorOffset, colorLength);
   const kinds = version === "VLM4" || version === "VLM5" ? new Uint8Array(buffer, kindOffset, kindLength) : undefined;
   const sourceObjectIds = version === "VLM5" ? new Uint32Array(buffer, objectIdOffset, indexCount / 3) : undefined;
-  const layers = new Map<string, { color: [number, number, number]; kind: number; indices: number[]; objectIds: number[] }>();
+  // Count each material in first-seen order. Meshes already grouped by material
+  // can use the payload's index and object ID views directly.
+  const layers = new Map<number, { color: [number, number, number]; kind: number; count: number; cursor: number }>();
+  const layerKey = (offset: number) => {
+    const color = version === "VLM2" ? indices[offset] * 3 : offset;
+    return ((kinds?.[offset / 3] ?? 0) << 24) | (colors[color] << 16) | (colors[color + 1] << 8) | colors[color + 2];
+  };
+  let previousKey = -1;
+  let grouped = true;
   for (let offset = 0; offset < indices.length; offset += 3) {
-    const vertex = indices[offset];
-    const triangleColorOffset = version === "VLM3" || version === "VLM4" || version === "VLM5" ? offset : vertex * 3;
-    const color: [number, number, number] = [colors[triangleColorOffset], colors[triangleColorOffset + 1], colors[triangleColorOffset + 2]];
-    const kind = kinds?.[offset / 3] ?? 0;
+    const key = layerKey(offset);
+    const kind = key >>> 24;
     const objectId = sourceObjectIds?.[offset / 3] ?? 0;
-    if (kind > 4) throw new Error(translate("The viewer received invalid model geometry."));
+    if (kind > 4 || indices[offset] >= vertexCount || indices[offset + 1] >= vertexCount || indices[offset + 2] >= vertexCount) {
+      throw new Error(translate("The viewer received invalid model geometry."));
+    }
     if (version === "VLM5" && (objectId > objectCount || (kind === 0 && objectCount > 0 && objectId === 0) || (kind !== 0 && objectId !== 0))) {
       throw new Error(translate("The viewer received invalid model geometry."));
     }
-    const key = `${kind}:${color.join(",")}`;
-    const layer = layers.get(key) ?? { color, kind, indices: [], objectIds: [] };
-    layer.indices.push(indices[offset], indices[offset + 1], indices[offset + 2]);
-    layer.objectIds.push(objectId);
-    layers.set(key, layer);
+    const layer = layers.get(key);
+    if (layer) {
+      if (key !== previousKey) grouped = false;
+      layer.count += 3;
+    } else {
+      layers.set(key, { color: [(key >> 16) & 255, (key >> 8) & 255, key & 255], kind, count: 3, cursor: 0 });
+    }
+    previousKey = key;
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-  const vertexObjectIds = new Float32Array(vertexCount);
-  const reordered = new Uint32Array(indexCount);
-  const reorderedObjectIds = new Uint32Array(indexCount / 3);
   const materials: THREE.Material[] = [];
   let indexStart = 0;
   let hasBuildPlate = false;
-  const orderedLayers = Array.from(layers.values());
-  orderedLayers.forEach((layer, layerIndex) => {
-    reordered.set(layer.indices, indexStart);
-    reorderedObjectIds.set(layer.objectIds, indexStart / 3);
-    layer.objectIds.forEach((objectId, triangle) => {
-      const triangleOffset = triangle * 3;
-      vertexObjectIds[layer.indices[triangleOffset]] = objectId;
-      vertexObjectIds[layer.indices[triangleOffset + 1]] = objectId;
-      vertexObjectIds[layer.indices[triangleOffset + 2]] = objectId;
-    });
+  layers.forEach((layer) => {
+    layer.cursor = indexStart;
     const hex = colorHex(layer.color);
     const semanticKinds = version === "VLM4" || version === "VLM5";
     const legacyPlateColor = semanticKinds ? undefined : buildPlateColors.get(hex);
@@ -268,16 +268,38 @@ export function parseViewerMesh(buffer: ArrayBuffer, translate: ViewerTranslate 
       : plateColor
         ? createRawPlateMaterial(plateColor)
         : createBambuMaterial(layer.color);
+    geometry.addGroup(indexStart, layer.count, materials.length);
     materials.push(material);
-    geometry.addGroup(indexStart, layer.indices.length, layerIndex);
-    indexStart += layer.indices.length;
+    indexStart += layer.count;
     hasBuildPlate ||= isPlateSurface || isBuildPlate;
   });
+  const reordered = grouped ? indices : new Uint32Array(indexCount);
+  const reorderedObjectIds = grouped || !sourceObjectIds ? sourceObjectIds : new Uint32Array(indexCount / 3);
+  if (!grouped) {
+    for (let offset = 0; offset < indexCount; offset += 3) {
+      const layer = layers.get(layerKey(offset))!;
+      const target = layer.cursor;
+      layer.cursor += 3;
+      reordered[target] = indices[offset];
+      reordered[target + 1] = indices[offset + 1];
+      reordered[target + 2] = indices[offset + 2];
+      if (sourceObjectIds && reorderedObjectIds) reorderedObjectIds[target / 3] = sourceObjectIds[offset / 3];
+    }
+  }
+  const vertexObjectIds = objectCount <= 255 ? new Uint8Array(vertexCount) : new Uint16Array(vertexCount);
+  if (reorderedObjectIds && objectCount) {
+    for (let offset = 0; offset < indexCount; offset += 3) {
+      const id = reorderedObjectIds[offset / 3];
+      vertexObjectIds[reordered[offset]] = id;
+      vertexObjectIds[reordered[offset + 1]] = id;
+      vertexObjectIds[reordered[offset + 2]] = id;
+    }
+  }
   geometry.setAttribute("volum_object_id", new THREE.BufferAttribute(vertexObjectIds, 1));
   geometry.setIndex(new THREE.BufferAttribute(reordered, 1));
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
-  if (version === "VLM5" && objects.length) geometry.computeBoundsTree({ indirect: true, maxLeafTris: 24 });
+  if (buildBoundsTree && objects.length) geometry.computeBoundsTree({ indirect: true, targetLeafSize: 24 });
   const mesh = new THREE.Mesh(geometry, materials.length === 1 ? materials[0] : materials);
   mesh.userData.volumSourceMaterial = true;
   mesh.userData.volumObjectIds = reorderedObjectIds;

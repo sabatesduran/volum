@@ -48,4 +48,18 @@ The canonical site is [volum.didac.dev](https://volum.didac.dev), with [volum-th
 
 ## Product screenshots
 
-Screenshots under `assets/screenshots/` are captured from the live Tauri app and compressed to WebP. The hero uses the Batraci Mini 3MF project, as requested.
+The homepage, documentation, and repository README share `assets/screenshots/library.webp`. Capture it from the Desktop demo library in dark mode at 1200 × 800 with a 2× pixel ratio.
+
+## Release downloads
+
+The production build reads GitHub’s latest published stable release and pins the download buttons to assets that are already available. If GitHub is unreachable or an installer is still being uploaded, the button opens the latest release page. Local development uses the package version and links to the release page. Rebuild the website once all release assets have been published.
+
+## GitHub stars
+
+The build reads the public repository's `stargazers_count` for static hosting. The header refreshes this number through the same-origin `/api/stars` endpoint on Vercel and the Vite development and preview servers. No GitHub token is required. The endpoint caches successful requests for one hour. If GitHub is unavailable the repository link still works and any build-time count remains visible.
+
+## Model previews
+
+The home page uses local WebP renders in `assets/models/`. Dragging a model or using the keyboard loads a single sprite sheet for that model. Benchy and the trefoil use 36 angles in a 6 × 6 grid. The vase repeats every 15 degrees, so six frames in a 3 × 2 grid cover the full turn. Each frame is 480 × 480 pixels.
+
+The orange model uses [Daniel Norée’s #3DBenchy](https://www.3dbenchy.com/) from the [mobile demo](../mobile/public/demo/README.md) under CC0. The fluted vase and trefoil knot are original procedural models.

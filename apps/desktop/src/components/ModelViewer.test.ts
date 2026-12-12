@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import * as THREE from "three";
 import { BAMBU_LIGHTING, BAMBU_PLATE_COLORS } from "../lib/viewerMaterials";
 import { normalizeObject, parseViewerMesh, viewerObjectBounds } from "./ModelViewer";
+import { cameraFrame, modelBounds } from "./viewerFraming";
 
 function uniformRgb(material: THREE.ShaderMaterial) {
   return Array.from(material.uniforms.uniform_color.value as Float32Array)
@@ -113,6 +114,35 @@ function selectableObjectPayload(names: string[] = []) {
 }
 
 describe("model viewer geometry", () => {
+  it("can frame just the printable objects without changing the bed transform", () => {
+    const object = normalizeObject(parseViewerMesh(selectableObjectPayload()));
+    const full = new THREE.Box3().setFromObject(object);
+    const parts = modelBounds(object);
+    const both = viewerObjectBounds(object, 1)!.union(viewerObjectBounds(object, 2)!);
+    expect(parts.equals(both)).toBe(true);
+    expect(parts.getSize(new THREE.Vector3()).x).toBeLessThan(full.getSize(new THREE.Vector3()).x);
+    expect(new THREE.Box3().setFromObject(object).equals(full)).toBe(true);
+  });
+
+  it.each([[420, 560], [1260, 800]])("fits the entire bed clear of camera controls at %i × %i", (width, height) => {
+    const bounds = new THREE.Box3(new THREE.Vector3(-2, 0, -1), new THREE.Vector3(2, 0.6, 1));
+    const direction = new THREE.Vector3(3.2, 5.8, 4.1).normalize();
+    const camera = new THREE.PerspectiveCamera(34, width / height);
+    const { distance, target } = cameraFrame(bounds, direction, camera.fov, width, height, true);
+    camera.position.copy(target).addScaledVector(direction, distance);
+    camera.lookAt(target);
+    camera.updateMatrixWorld();
+    for (const x of [bounds.min.x, bounds.max.x]) {
+      for (const y of [bounds.min.y, bounds.max.y]) {
+        for (const z of [bounds.min.z, bounds.max.z]) {
+          const point = new THREE.Vector3(x, y, z).project(camera);
+          expect(Math.abs(point.x)).toBeLessThanOrEqual(0.921);
+          expect((1 - Math.abs(point.y)) * height / 2).toBeGreaterThan(72);
+        }
+      }
+    }
+  });
+
   it("parses packed geometry and centers off-origin models", () => {
     const object = normalizeObject(parseViewerMesh(trianglePayload()));
     object.updateMatrixWorld(true);

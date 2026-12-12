@@ -69,7 +69,7 @@ export const useAppStore = create<AppStore>((set) => ({
   density: persisted<Density>("volum:density", "comfortable"),
   theme: persisted<Theme>("volum:theme", "system"),
   language: initialLanguage,
-  sidebarCollapsed: false,
+  sidebarCollapsed: localStorage.getItem("volum:sidebar-collapsed") === "true",
   selectView: (view) => set({ view, selectedFolderId: undefined, selectedCollectionId: undefined, selectedSavedSearchId: undefined, selectedModelId: undefined, selectedModelIds: [] }),
   selectFolder: (selectedFolderId) => set({ view: "folders", selectedFolderId, selectedCollectionId: undefined, selectedSavedSearchId: undefined, selectedModelId: undefined, selectedModelIds: [] }),
   selectCollection: (selectedCollectionId) =>
@@ -117,5 +117,9 @@ export const useAppStore = create<AppStore>((set) => ({
     setAppLanguage(resolveLanguagePreference(language));
     set({ language });
   },
-  toggleSidebar: () => set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed }))
+  toggleSidebar: () => set((state) => {
+    const sidebarCollapsed = !state.sidebarCollapsed;
+    localStorage.setItem("volum:sidebar-collapsed", String(sidebarCollapsed));
+    return { sidebarCollapsed };
+  })
 }));

@@ -4,10 +4,12 @@ import { api, backendMode } from "../lib/tauri/api";
 import { formatDate } from "../lib/format";
 import { useAppStore } from "../app/store";
 import type { ModelSummary } from "../types";
+import { useNurb } from "../features/nurb/NurbProvider";
 import { ModelThumbnail } from "./ModelThumbnail";
 import { plural, t } from "../lib/i18n";
 
 function ModelCardComponent({ model, context = "folder", onChanged, trashed = false, availableLocally = false, localCopyMode, localCopyBusy = false, onToggleLocal }: { model: ModelSummary; context?: "folder" | "date" | "format"; onChanged?: () => void; trashed?: boolean; availableLocally?: boolean; localCopyMode?: "all" | "selected"; localCopyBusy?: boolean; onToggleLocal?: (projectId: string, keep: boolean) => Promise<void> }) {
+  const nurb = useNurb().byModel.get(model.id);
   const selectModel = useAppStore((state) => state.selectModel);
   const toggleModelSelection = useAppStore((state) => state.toggleModelSelection);
   const selected = useAppStore((state) => state.selectedModelIds.includes(model.id));
@@ -39,7 +41,7 @@ function ModelCardComponent({ model, context = "folder", onChanged, trashed = fa
       </div>
       <div className="model-card__copy">
         <h3>{model.displayName}</h3>
-        <p>{context === "date" ? t("Modified {date}", { date: formatDate(model.modifiedAt) }) : context === "format" ? `${model.primaryExtension.toLocaleUpperCase()} · ${plural(model.assetCount, "{count} file", "{count} files")}` : model.folderName}</p>
+        <p>{nurb && <span className="nurb-badge" title={nurb.path}>Nurb</span>}{context === "date" ? t("Modified {date}", { date: formatDate(model.modifiedAt) }) : context === "format" ? `${model.primaryExtension.toLocaleUpperCase()} · ${plural(model.assetCount, "{count} file", "{count} files")}` : model.folderName}</p>
       </div>
     </article>
   );

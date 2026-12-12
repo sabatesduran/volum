@@ -16,15 +16,16 @@ Volum connects clients directly to the canonical Desktop or `volumd` server. Tai
 | Private LAN | `http://192.168.x.y:43821` | Your trusted local network | Do not use on guest or untrusted Wi-Fi |
 | WireGuard or ZeroTier | Private `http://` IP or DNS name | The VPN tunnel | Configure the private listener IP manually |
 | Twingate or another private access network | Private `http://` DNS name, or HTTPS | The private access route | HTTP names must resolve only to private addresses |
+| Cloudflare Tunnel | `https://volum.example.com` | HTTPS through Cloudflare | [Set up Desktop](../desktop/companion-access#cloudflare-tunnel) or [a NAS](../server/networking#cloudflare-tunnel) |
 | Reverse proxy | `https://volum.example.com` | TLS certificate trusted by the device | Required for public or otherwise non-private routes |
 
-Any trusted HTTPS origin is accepted. Plain HTTP is accepted only for loopback, private IPv4/IPv6, link-local, Tailscale, or a hostname that resolves entirely to private addresses. Volum blocks public HTTP even when a pairing payload requests it.
+Use a bare HTTPS origin with a certificate trusted by the device. Plain HTTP is accepted only for loopback, private IPv4/IPv6, link-local, Tailscale, or a hostname that resolves entirely to private addresses. Volum blocks public HTTP even when a pairing payload requests it.
 
 ## Tailscale mode
 
 1. Install and connect Tailscale on the client device.
-2. Open **Settings → Mobile access**.
-3. Select **Tailscale**, choose a preferred hostname, and select **Sign in to Tailscale**.
+2. On the host Desktop, open **Settings → Mobile access**.
+3. Select **Tailscale**, optionally choose a hostname under **Advanced settings**, then select **Sign in with browser**.
 4. Authorize Volum in the browser. Volum creates a persistent, non-ephemeral node identity and listens only inside the tailnet.
 5. Pair your client using the URL shown by Volum. When typing it manually, include `http://` so the client uses the embedded listener's port rather than the legacy Companion port. The assigned hostname may include a collision suffix.
 
@@ -36,6 +37,10 @@ The embedded Rust Tailscale runtime is experimental and available only on suppor
 
 Install and connect the regular Tailscale app on both the Desktop and client, select **System Tailscale**, save, and enable access. Volum discovers the Desktop's Tailscale address and listens only there.
 
+## Cloudflare Tunnel
+
+Use the public HTTPS origin provided by the host. The connector runs on the host. A phone does not need Tailscale for this route. Volum clients expect a direct JSON response from `/identity` and cannot complete an interactive Cloudflare Access login or supply Access service tokens. See [server networking](../server/networking#cloudflare-tunnel) for setup and privacy considerations.
+
 ## Custom private or HTTPS mode
 
 Custom mode separates two values:
@@ -43,7 +48,7 @@ Custom mode separates two values:
 - **Listen on this private IP** is an IP assigned to the Desktop, such as a LAN, WireGuard, or ZeroTier address. Volum does not accept a wildcard or public listener IP.
 - **Address clients will use** is the complete origin advertised in pairing codes. It can be the same private address, a private DNS name, or an HTTPS reverse-proxy origin.
 
-This separation lets Volum listen on `192.168.1.20` while clients use `https://volum.example.com`.
+This separation lets Volum listen on `192.168.1.20` while clients use `https://volum.example.com`. The client URL alone cannot authorize a new device. Use a fresh pairing code first. To switch routes later on mobile, test and save the new address in **Settings**. The host must have the same server ID.
 
 ## Before a secret or token is sent
 

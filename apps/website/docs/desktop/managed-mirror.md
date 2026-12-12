@@ -9,15 +9,19 @@ A managed mirror stores verified copies of original project files on a remote De
 
 ## Choose what stays local
 
-1. Pair the Desktop with a server.
-2. Open **Settings → Remote library**.
-3. Under **Local project files**, choose **Selected projects** or **Entire library**.
-4. Choose a private folder.
-5. Select **Sync now** for the initial download.
+Pair Desktop with the same server as your phone. Open **Settings → Remote library → Local project files** or click the storage mode in the library header. Online changes in Volum go directly to the server in all three modes.
 
-Use an empty or dedicated folder outside Volum's app-data directory. Make sure it has enough free space for the server's managed project files.
+| Mode | What stays on the laptop | How to start |
+| --- | --- | --- |
+| **Online only** | No synchronized originals | Default after pairing |
+| **Selected projects** | Files for chosen projects, folders and collections | Choose a local folder, then select **Keep on this Desktop** on a project or selection |
+| **Entire library** | All available originals in active projects, including future additions | Choose a local folder and let the initial download finish |
 
-With **Selected projects**, use **Keep on this Desktop** from a project card, project details, or a multi-project selection. Folder and collection controls are live rules: new projects added later are downloaded automatically, including projects that newly match a smart collection. Removing a project from local storage creates an exclusion if a broader rule would otherwise include it.
+Use a dedicated folder on the laptop outside Volum's app-data directory. Avoid network drives and the original library directory. Check available disk space first. Settings shows the last sync, local size, project count and errors. Select **Sync now** before leaving the network to check for pending changes.
+
+With **Selected projects**, select **Keep this view on this Desktop** in a folder or collection to follow new matching projects automatically. Removing a local project creates an exclusion from broader rules. Switching from **Entire library** to **Selected projects** restores previous selections. If none exist, Volum starts with the projects already downloaded.
+
+While Desktop is running, Volum checks for local file edits every five minutes. It also checks after reconnecting and when it detects server changes. Open the copy in the chosen folder to edit a managed file. New files should be added through **New project** or **Add files** in Volum. Dropping an unrelated file in the local folder does not upload it.
 
 ## What the mirror stores
 
@@ -40,8 +44,10 @@ The mirror does not store `volum.sqlite3`, tags, collections, notes, or other ca
 
 ## Offline behavior
 
-When the server is unavailable, Volum lists verified mirrored files and can open or reveal them. Search, metadata browsing, and edits remain unavailable until the canonical server reconnects.
+When the server is unavailable, open or reveal downloaded files from the offline screen. You can edit managed originals in an external app. Volum retries the connection automatically and reconciles those edits after the server returns. Search and library edits such as notes and tags require a connection. Linked originals can be downloaded, but the server accepts replacements only for managed files.
+
+Use a separate [server backup](../server/storage-and-backups). Deleting a project on the server can also remove its synchronized originals from the laptop.
 
 ## Disable a mirror
 
-Disabling synchronization does not delete the folder. Remove mirror files manually only after confirming that the canonical server has the copies you need.
+Choose **Online only → Stop syncing files** to leave the existing folder on disk and pause transfers. To continue, choose a copy mode and **Resume in this folder**. **Use local library** opens an independent library whose changes stay on this computer. Remove mirror files manually only after confirming that the canonical server has the copies you need.

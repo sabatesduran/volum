@@ -4,7 +4,7 @@ use crate::{
     domain::{
         Asset, AssetMetadata, Collection, CollectionInput, CostEstimate, CostEstimateInput,
         Material, MaterialInput, ModelDetail, ModelQuery, ModelSummary, Page, ProjectDocumentation,
-        RelatedModel, SavedSearch, SavedSearchInput, Tag, TagInput, WebSource,
+        RelatedModel, SavedSearch, SavedSearchInput, Tag, TagInput,
     },
     events::EventEmitter,
     indexing, library_migration, project_docs, project_storage,
@@ -422,34 +422,6 @@ impl From<Asset> for CompanionAsset {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct CompanionWebSource {
-    provider: String,
-    canonical_url: String,
-    title: String,
-    creator: Option<String>,
-    description: Option<String>,
-    license: Option<String>,
-    image_url: Option<String>,
-    filament_grams: Option<f64>,
-}
-
-impl From<WebSource> for CompanionWebSource {
-    fn from(value: WebSource) -> Self {
-        Self {
-            provider: value.preview.provider,
-            canonical_url: value.preview.canonical_url,
-            title: value.preview.title,
-            creator: value.preview.creator,
-            description: value.preview.description,
-            license: value.preview.license,
-            image_url: value.preview.image_url,
-            filament_grams: value.preview.filament_grams,
-        }
-    }
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 struct CompanionProjectDetail {
     #[serde(flatten)]
     summary: CompanionProjectSummary,
@@ -460,7 +432,6 @@ struct CompanionProjectDetail {
     collection_ids: Vec<String>,
     tags: Vec<Tag>,
     estimate: Option<CostEstimate>,
-    web_source: Option<CompanionWebSource>,
     revision: String,
 }
 
@@ -483,7 +454,6 @@ impl From<ModelDetail> for CompanionProjectDetail {
             collection_ids: value.collection_ids,
             tags: value.tags,
             estimate: value.estimate,
-            web_source: value.web_source.map(Into::into),
             revision: String::new(),
         }
     }
@@ -837,7 +807,7 @@ impl ApiError {
         Self {
             status: StatusCode::FORBIDDEN,
             code: "organization_writes_disabled",
-            message: "Enable mobile organization changes in Volum Desktop settings first.".into(),
+            message: "The server has disabled library changes for paired devices.".into(),
             retryable: false,
         }
     }
@@ -846,8 +816,7 @@ impl ApiError {
         Self {
             status: StatusCode::FORBIDDEN,
             code: "photo_uploads_disabled",
-            message: "Enable mobile photo uploads in the canonical Volum host settings first."
-                .into(),
+            message: "The server has disabled photo uploads for paired devices.".into(),
             retryable: false,
         }
     }
@@ -967,19 +936,18 @@ impl CompanionController {
                 Err(error) => self.fail_start(error).await,
             };
         }
-        let (ip, dns_name, public_url) = if config.network_mode == "custom" {
-            let bind_address = config
-                .bind_address
-                .as_deref()
-                .ok_or_else(|| "Choose a private address for Companion Access".to_string())?;
-            let ip = parse_private_bind_address(bind_address)?;
-            let public_url = validate_public_url(
-                config
-                    .public_url
-                    .as_deref()
-                    .ok_or_else(|| "Enter the address clients will use".to_string())?,
+        let manual = matches!(config.network_mode.as_str(), "custom" | "cloudflare-tunnel");
+        let (ip, dns_name, public_url) = if manual {
+            let (ip, public_url) = match manual_route(
+                &config.network_mode,
+                config.bind_address.as_deref(),
+                config.public_url.as_deref(),
             )
-            .await?;
+            .await
+            {
+                Ok(route) => route,
+                Err(error) => return self.fail_start(error).await,
+            };
             (ip, None, Some(public_url))
         } else {
             let network = match tokio::task::spawn_blocking(discover_tailnet).await {
@@ -996,7 +964,7 @@ impl CompanionController {
         let preferred_port = config.port;
         let mut listener = None;
         let mut selected_port = preferred_port;
-        let last_port = if config.network_mode == "custom" {
+        let last_port = if manual {
             preferred_port
         } else {
             preferred_port.saturating_add(9)
@@ -1506,7 +1474,11 @@ impl CompanionController {
     ) -> CompanionResult<CompanionStatus> {
         if !matches!(
             mode,
-            "embedded-tailscale" | "system-tailscale" | "automatic" | "custom"
+            "embedded-tailscale"
+                | "system-tailscale"
+                | "automatic"
+                | "custom"
+                | "cloudflare-tunnel"
         ) {
             return Err("The Companion Access network mode is invalid".into());
         }
@@ -1518,20 +1490,10 @@ impl CompanionController {
         if mode == "embedded-tailscale" && !embedded_tailnet_available() {
             return Err("Embedded Tailscale is not available on this platform".into());
         }
-        let (bind_address, public_url) = if mode == "custom" {
-            let bind = bind_address
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| "Choose a private address for Companion Access".to_string())?;
-            parse_private_bind_address(bind)?;
-            let public = public_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| "Enter the address clients will use".to_string())?;
-            let normalized = validate_public_url(public).await?;
-            (Some(bind.to_string()), Some(normalized))
+        let (bind_address, public_url) = if matches!(mode, "custom" | "cloudflare-tunnel") {
+            let (ip, url) =
+                manual_route(mode, bind_address.as_deref(), public_url.as_deref()).await?;
+            (Some(ip.to_string()), Some(url))
         } else {
             (None, None)
         };
@@ -1541,10 +1503,17 @@ impl CompanionController {
         };
         let enabled = {
             let mut inner = self.inner.lock().await;
-            inner.config.network_mode = mode.to_string();
-            inner.config.bind_address = bind_address;
-            inner.config.public_url = public_url;
-            inner.config.tailnet_hostname = tailnet_hostname;
+            let mut config = inner.config.clone();
+            config.network_mode = mode.to_string();
+            config.bind_address = bind_address;
+            config.public_url = public_url;
+            config.tailnet_hostname = tailnet_hostname;
+            if mode == "cloudflare-tunnel" {
+                config.port = DEFAULT_PORT;
+            }
+            persist_config(&inner.config_path, &config)?;
+            inner.config = config;
+            inner.enable_revision = inner.enable_revision.wrapping_add(1);
             inner.tailnet_auth_url = None;
             inner.tailnet_state = if mode == "embedded-tailscale" {
                 "stopped".into()
@@ -1552,7 +1521,6 @@ impl CompanionController {
                 "inactive".into()
             };
             inner.last_error = None;
-            persist_config(&inner.config_path, &inner.config)?;
             inner.config.enabled
         };
         if enabled {
@@ -1674,7 +1642,8 @@ impl CompanionController {
     }
 
     pub async fn sign_out_tailnet(&self) -> CompanionResult<CompanionStatus> {
-        self.stop().await;
+        let _start_guard = self.start_lock.lock().await;
+        self.stop_server().await;
         let state_path = self.inner.lock().await.tailnet_state_path.clone();
         if let Err(error) = std::fs::remove_file(&state_path) {
             if error.kind() != std::io::ErrorKind::NotFound {
@@ -1688,6 +1657,7 @@ impl CompanionController {
         {
             let mut inner = self.inner.lock().await;
             inner.config.enabled = false;
+            inner.enable_revision = inner.enable_revision.wrapping_add(1);
             inner.tailnet_state = "signed-out".into();
             inner.tailnet_auth_url = None;
             inner.tailnet_ip = None;
@@ -1807,7 +1777,6 @@ fn companion_router(state: ApiState, web_dir: Option<PathBuf>) -> Router {
         .route("/api/v1/folders", get(list_folders))
         .route("/api/v1/duplicates/stats", get(duplicate_stats))
         .route("/api/v1/duplicates", get(duplicate_groups))
-        .route("/api/v1/web-sources", get(list_web_sources))
         .route(
             "/api/v1/sync/manifest",
             get(sync_manifest)
@@ -3128,7 +3097,7 @@ async fn save_cost_estimate(
         || request.plastic_g < 0.0
         || request.plastic_g > 1_000_000.0
         || !(1..=100_000).contains(&request.quantity)
-        || !matches!(request.source.as_str(), "manual" | "3mf" | "web")
+        || !crate::domain::valid_estimate_source(&request.source)
     {
         return Err(ApiError::invalid_mutation(
             "Enter a valid material usage, quantity, and estimate source.",
@@ -3992,6 +3961,7 @@ async fn build_sync_manifest(
         .fetch_all(&state.library.pool)
         .await
         .map_err(|error| ApiError::from_library(error.to_string()))?;
+    let mut paths = HashSet::new();
     let assets = rows
         .into_iter()
         .map(|row| {
@@ -3999,8 +3969,10 @@ async fn build_sync_manifest(
             let project_id: String = row.get("project_id");
             let project_name: String = row.get("project_name");
             let filename: String = row.get("filename");
+            let path = mirror_asset_path(&project_name, &project_id, &filename);
+            let mirror_path = unique_mirror_path(path, &mut paths);
             SyncAsset {
-                mirror_path: mirror_asset_path(&project_name, &project_id, &filename),
+                mirror_path,
                 id,
                 project_id,
                 project_name,
@@ -4066,6 +4038,28 @@ fn mirror_asset_path(project_name: &str, project_id: &str, filename: &str) -> St
         .collect::<String>();
     let filename = safe_mirror_component(filename, "asset");
     format!("Projects/{project}--{suffix}/{filename}")
+}
+
+// Different source folders, case folding and filename sanitization can all
+// produce the same path on a laptop. The manifest query has a stable order.
+fn unique_mirror_path(path: String, paths: &mut HashSet<String>) -> String {
+    if paths.insert(path.to_lowercase()) {
+        return path;
+    }
+    let (parent, name) = path
+        .rsplit_once('/')
+        .expect("mirror path contains a project directory");
+    let (stem, extension) = name
+        .rfind('.')
+        .map_or((name, ""), |index| name.split_at(index));
+    let mut index = 2;
+    loop {
+        let candidate = format!("{parent}/{stem} ({index}){extension}");
+        if paths.insert(candidate.to_lowercase()) {
+            return candidate;
+        }
+        index += 1;
+    }
 }
 
 fn safe_mirror_component(value: &str, fallback: &str) -> String {
@@ -4411,13 +4405,6 @@ async fn duplicate_groups(
     .map_err(ApiError::from_library)
 }
 
-async fn list_web_sources(State(state): State<ApiState>) -> Result<Json<Vec<WebSource>>, ApiError> {
-    crate::web_sources::list_web_sources_impl(&state.library)
-        .await
-        .map(Json)
-        .map_err(ApiError::from_library)
-}
-
 async fn list_collections(
     State(state): State<ApiState>,
 ) -> Result<Json<Vec<Collection>>, ApiError> {
@@ -4706,45 +4693,52 @@ struct TailnetInfo {
 }
 
 fn discover_tailnet() -> CompanionResult<TailnetInfo> {
-    let executable = [
+    let status = [
         "tailscale",
+        #[cfg(target_os = "macos")]
         "/opt/homebrew/bin/tailscale",
+        #[cfg(unix)]
         "/usr/local/bin/tailscale",
+        #[cfg(target_os = "macos")]
         "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        #[cfg(target_os = "windows")]
+        r"C:\Program Files\Tailscale\tailscale.exe",
     ]
     .into_iter()
-    .find(|candidate| {
-        Command::new(candidate)
+    .find_map(|candidate| {
+        let output = Command::new(candidate)
             .args(["status", "--json"])
             .output()
-            .is_ok_and(|output| output.status.success())
+            .ok()?;
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).ok()
     })
     .ok_or_else(|| "Tailscale is not running or its CLI is unavailable".to_string())?;
-    let ip_output = Command::new(executable)
-        .args(["ip", "-4"])
-        .output()
-        .map_err(|error| format!("Could not ask Tailscale for an address: {error}"))?;
-    if !ip_output.status.success() {
-        return Err("Tailscale is not connected".into());
+    tailnet_from_status(&status)
+}
+
+fn tailnet_from_status(status: &serde_json::Value) -> CompanionResult<TailnetInfo> {
+    if status["BackendState"] != "Running" {
+        return Err(
+            "Open the Tailscale app, sign in and connect before enabling System Tailscale".into(),
+        );
     }
-    let ip = String::from_utf8_lossy(&ip_output.stdout)
-        .trim()
-        .to_string();
-    if ip.is_empty() {
-        return Err("Tailscale did not provide an IPv4 address".into());
-    }
-    let status = Command::new(executable)
-        .args(["status", "--json"])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| serde_json::from_slice::<serde_json::Value>(&output.stdout).ok());
+    let ip = status
+        .get("TailscaleIPs")
+        .or_else(|| status.pointer("/Self/TailscaleIPs"))
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|value| value.as_str()?.parse::<IpAddr>().ok())
+        .find(|ip| ip.is_ipv4() && volum_transport::is_tailnet_ip(*ip))
+        .ok_or_else(|| "Tailscale did not provide a tailnet IPv4 address".to_string())?;
     let dns_name = status
-        .as_ref()
-        .and_then(|value| value.pointer("/Self/DNSName"))
+        .pointer("/Self/DNSName")
         .and_then(serde_json::Value::as_str)
         .map(|value| value.trim_end_matches('.').to_string());
-    Ok(TailnetInfo { ip, dns_name })
+    Ok(TailnetInfo {
+        ip: ip.to_string(),
+        dns_name,
+    })
 }
 
 fn default_network_mode() -> String {
@@ -4892,7 +4886,8 @@ fn validate_tailnet_auth_url(value: &str) -> CompanionResult<String> {
     let url = reqwest::Url::parse(value)
         .map_err(|_| "Tailscale returned an invalid sign-in address".to_string())?;
     if url.scheme() != "https"
-        || url.host_str().is_none()
+        || url.host_str() != Some("login.tailscale.com")
+        || url.port().is_some()
         || !url.username().is_empty()
         || url.password().is_some()
     {
@@ -4901,17 +4896,27 @@ fn validate_tailnet_auth_url(value: &str) -> CompanionResult<String> {
     Ok(url.to_string())
 }
 
-fn is_private_transport_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let octets = ip.octets();
-            ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+async fn manual_route(
+    mode: &str,
+    bind: Option<&str>,
+    public: Option<&str>,
+) -> CompanionResult<(IpAddr, String)> {
+    let url = public
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Enter the address clients will use".to_string())?;
+    if mode == "cloudflare-tunnel" {
+        let origin = normalize_public_url(url)?;
+        if !origin.starts_with("https://") {
+            return Err("Cloudflare Tunnel requires a public HTTPS origin".into());
         }
-        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+        // Only a local cloudflared connector should reach this listener.
+        return Ok((IpAddr::from([127, 0, 0, 1]), origin));
     }
+    let ip = parse_private_bind_address(
+        bind.ok_or_else(|| "Choose a private address for Companion Access".to_string())?,
+    )?;
+    Ok((ip, validate_public_url(url).await?))
 }
 
 fn parse_private_bind_address(value: &str) -> CompanionResult<IpAddr> {
@@ -4921,7 +4926,7 @@ fn parse_private_bind_address(value: &str) -> CompanionResult<IpAddr> {
         .trim_end_matches(']')
         .parse::<IpAddr>()
         .map_err(|_| "The listener address must be an IP address on this computer".to_string())?;
-    if !is_private_transport_ip(ip) {
+    if !volum_transport::is_private_transport_ip(ip) {
         return Err("Companion Access can listen only on a private network address".into());
     }
     Ok(ip)
@@ -4936,7 +4941,7 @@ async fn validate_public_url(value: &str) -> CompanionResult<String> {
     let host = url.host_str().unwrap_or_default();
     let host = host.trim_start_matches('[').trim_end_matches(']');
     if let Ok(ip) = host.parse::<IpAddr>() {
-        if is_private_transport_ip(ip) {
+        if volum_transport::is_private_transport_ip(ip) {
             return Ok(normalized);
         }
         return Err("Plain HTTP is allowed only on private network addresses".into());
@@ -4949,7 +4954,7 @@ async fn validate_public_url(value: &str) -> CompanionResult<String> {
     if addresses.is_empty()
         || addresses
             .iter()
-            .any(|address| !is_private_transport_ip(address.ip()))
+            .any(|address| !volum_transport::is_private_transport_ip(address.ip()))
     {
         return Err(
             "Plain HTTP is allowed only when the server name resolves to a private address".into(),
@@ -4966,16 +4971,10 @@ fn transport_for_url(value: &str) -> &'static str {
         .and_then(|url| url.host_str().map(str::to_string))
         .is_some_and(|host| {
             host.ends_with(".ts.net")
-                || host.parse::<IpAddr>().is_ok_and(|ip| match ip {
-                    IpAddr::V4(ip) => {
-                        let octets = ip.octets();
-                        octets[0] == 100 && (64..=127).contains(&octets[1])
-                    }
-                    IpAddr::V6(ip) => {
-                        let segments = ip.segments();
-                        segments[0] == 0xfd7a && segments[1] == 0x115c && segments[2] == 0xa1e0
-                    }
-                })
+                || host
+                    .trim_matches(['[', ']'])
+                    .parse::<IpAddr>()
+                    .is_ok_and(volum_transport::is_tailnet_ip)
         })
     {
         "tailscale-http"
@@ -5147,6 +5146,7 @@ fn normalize_public_url(value: &str) -> CompanionResult<String> {
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
+        || url.port() == Some(0)
         || !matches!(url.path(), "" | "/")
     {
         return Err("VOLUM_PUBLIC_URL must contain only an http(s) origin".into());
@@ -5194,6 +5194,75 @@ mod tests {
     }
 
     #[test]
+    fn system_tailnet_requires_a_connected_backend_and_assigned_address() {
+        let mut status = serde_json::json!({"BackendState":"Running", "TailscaleIPs":["fd7a:115c:a1e0::2", "100.72.1.3"], "Self":{"DNSName":"desktop.example.ts.net."}});
+        let network = tailnet_from_status(&status).unwrap();
+        assert_eq!(network.ip, "100.72.1.3");
+        assert_eq!(network.dns_name.as_deref(), Some("desktop.example.ts.net"));
+        for state in ["NeedsLogin", "Stopped", "Starting"] {
+            status["BackendState"] = state.into();
+            assert!(tailnet_from_status(&status).is_err());
+        }
+        status["BackendState"] = "Running".into();
+        status["TailscaleIPs"] = serde_json::json!(["0.0.0.0", "203.0.113.8"]);
+        assert!(tailnet_from_status(&status).is_err());
+    }
+
+    #[tokio::test]
+    async fn tunnel_persists_only_a_loopback_listener_and_https_origin() {
+        let directory = tempfile::tempdir().unwrap();
+        let library = AppState::initialize(directory.path()).await.unwrap();
+        let controller = CompanionController::new(directory.path(), library, None).unwrap();
+        for url in [
+            "http://10.1.2.3",
+            "https://example.org/volum",
+            "https://user@example.org",
+            "https://example.org?token=bad",
+        ] {
+            assert!(controller
+                .set_network("cloudflare-tunnel", None, Some(url.into()), None)
+                .await
+                .is_err());
+        }
+        let status = controller
+            .set_network(
+                "cloudflare-tunnel",
+                Some("0.0.0.0".into()),
+                Some("https://volum.example.org/".into()),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(status.port, DEFAULT_PORT);
+        assert_eq!(status.bind_address.as_deref(), Some("127.0.0.1"));
+        assert_eq!(
+            status.public_url.as_deref(),
+            Some("https://volum.example.org")
+        );
+        let saved = load_config(&directory.path().join("companion.json")).unwrap();
+        assert_eq!(saved.network_mode, "cloudflare-tunnel");
+        assert!(!saved.enabled);
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        controller.inner.lock().await.config.port = port;
+        assert!(controller.set_enabled(true).await.unwrap().running);
+        let pairing = controller.create_pairing().await.unwrap();
+        assert_eq!(pairing.base_url, "https://volum.example.org");
+        assert_eq!(pairing.transport, "https");
+        let identity: serde_json::Value = reqwest::get(format!("http://127.0.0.1:{port}/identity"))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(identity["serverId"], status.server_id);
+        controller.stop().await;
+    }
+
+    #[test]
     fn custom_listeners_accept_only_private_addresses() {
         assert!(parse_private_bind_address("192.168.1.20").is_ok());
         assert!(parse_private_bind_address("10.8.0.2").is_ok());
@@ -5225,6 +5294,10 @@ mod tests {
         assert!(validate_tailnet_auth_url("http://login.tailscale.com/a/example").is_err());
         assert!(validate_tailnet_auth_url("https://user@example.com/a/example").is_err());
         assert!(validate_tailnet_auth_url("not a url").is_err());
+        assert!(
+            validate_tailnet_auth_url("https://login.tailscale.com.example.org/a/test").is_err()
+        );
+        assert!(validate_tailnet_auth_url("https://login.tailscale.com:8443/a/test").is_err());
     }
 
     #[cfg(all(
@@ -5272,6 +5345,37 @@ mod tests {
         assert!(validate_tailnet_auth_key("tskey-api-example-123").is_err());
         assert!(validate_tailnet_auth_key("tskey-auth-").is_err());
         assert!(validate_tailnet_auth_key("tskey-auth-invalid key").is_err());
+    }
+
+    #[cfg(all(
+        feature = "embedded-tailscale",
+        any(
+            all(target_os = "macos", target_arch = "aarch64"),
+            all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ),
+            all(target_os = "windows", target_arch = "x86_64")
+        )
+    ))]
+    #[tokio::test]
+    #[ignore = "requests a login URL from Tailscale without authorizing the test device"]
+    async fn embedded_tailnet_can_request_and_cancel_browser_login() {
+        let directory = tempfile::tempdir().unwrap();
+        let library = AppState::initialize(directory.path()).await.unwrap();
+        let controller = CompanionController::new(directory.path(), library, None).unwrap();
+        let status = controller
+            .begin_tailnet_sign_in(Some("volum-test".into()), None)
+            .await
+            .unwrap();
+        assert_eq!(status.tailnet_state, "needs-login");
+        assert!(status.tailnet_auth_url.is_some());
+        assert!(!status.running);
+        assert!(controller.create_pairing().await.is_err());
+        let signed_out = controller.sign_out_tailnet().await.unwrap();
+        assert!(!signed_out.enabled);
+        assert!(signed_out.tailnet_auth_url.is_none());
+        assert!(!directory.path().join("companion-tailnet.json").exists());
     }
 
     #[cfg(all(
@@ -6104,6 +6208,22 @@ mod tests {
             .await
             .unwrap();
         bytes
+    }
+
+    #[test]
+    fn mirror_paths_keep_duplicate_and_sanitized_filenames_distinct() {
+        let mut paths = HashSet::new();
+        for (name, expected) in [
+            ("gear?.stl", "gear_.stl"),
+            ("gear*.stl", "gear_ (2).stl"),
+            ("GEAR_.STL", "GEAR_ (3).STL"),
+        ] {
+            let path = mirror_asset_path("Parts", "project1", name);
+            assert_eq!(
+                unique_mirror_path(path, &mut paths),
+                format!("Projects/Parts--project1/{expected}")
+            );
+        }
     }
 
     #[tokio::test]
@@ -7135,8 +7255,12 @@ mod tests {
         let library = AppState::initialize(directory.path()).await.unwrap();
         let controller = CompanionController::new(directory.path(), library, None)
             .expect("controller should initialize");
+        controller
+            .set_network("system-tailscale", None, None, None)
+            .await
+            .unwrap();
         let status = controller.set_enabled(true).await.unwrap();
-        assert!(status.running);
+        assert!(status.running, "System Tailscale listener did not start");
         let pairing = controller.create_pairing().await.unwrap();
         let client = reqwest::Client::new();
         let pair: PairResponse = client

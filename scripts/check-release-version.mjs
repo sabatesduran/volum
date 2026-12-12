@@ -35,9 +35,43 @@ const versions = new Map([
   ["packages/viewer/package.json", await jsonVersion("packages/viewer/package.json")],
 ]);
 
+for (const path of [...versions.keys()]) {
+  if (!path.endsWith("/package.json") || path === "packages/design/package.json") continue;
+  const lockPath = path.replace("package.json", "package-lock.json");
+  const lock = JSON.parse(await readFile(resolve(root, lockPath), "utf8"));
+  versions.set(lockPath, lock.version);
+  for (const [location, entry] of Object.entries(lock.packages)) {
+    if (!location || location.startsWith("../../packages/")) {
+      versions.set(lockPath + " (" + (location || "root") + ")", entry.version);
+    }
+  }
+}
+
+const cargo = await readFile(resolve(root, "Cargo.lock"), "utf8");
+for (const name of ["volum", "volum-companion", "volum-server", "volumd"]) {
+  const entry = cargo.split("[[package]]").find((item) => item.includes('name = "' + name + '"'));
+  versions.set("Cargo.lock (" + name + ")", entry?.match(/^version = "([^"]+)"/m)?.[1]);
+}
+
 const failures = [...versions]
   .filter(([, version]) => version !== canonical)
   .map(([path, version]) => `${path} is ${version}; expected ${canonical}`);
+const mobile = JSON.parse(await readFile(resolve(root, "apps/mobile/src-tauri/tauri.conf.json"), "utf8"));
+const build = mobile.bundle.iOS.bundleVersion;
+const appleFiles = [
+  ["project.yml", /(?:MARKETING_VERSION|CFBundleShortVersionString):\s*([\d.]+)/g, /(?:CURRENT_PROJECT_VERSION|CFBundleVersion):\s*"?([\d.]+)/g, 2],
+  ["volum-companion.xcodeproj/project.pbxproj", /MARKETING_VERSION = ([\d.]+)/g, /CURRENT_PROJECT_VERSION = ([\d.]+)/g, 2],
+  ["volum-companion_iOS/Info.plist", /CFBundleShortVersionString<\/key>\s*<string>([\d.]+)/g, /CFBundleVersion<\/key>\s*<string>([\d.]+)/g, 1],
+];
+for (const [file, versionPattern, buildPattern, minimum] of appleFiles) {
+  const source = await readFile(resolve(root, "apps/mobile/src-tauri/gen/apple", file), "utf8");
+  for (const [pattern, expected] of [[versionPattern, canonical], [buildPattern, build]]) {
+    const values = [...source.matchAll(pattern)].map((match) => match[1]);
+    if (values.length < minimum || values.some((value) => value !== expected)) {
+      failures.push(file + " must match iOS " + canonical + " build " + build);
+    }
+  }
+}
 const changelog = await readFile(resolve(root, "CHANGELOG.md"), "utf8");
 if (!changelog.includes(`## [${canonical}]`)) {
   failures.push(`CHANGELOG.md has no release section for ${canonical}`);
@@ -53,4 +87,4 @@ if (failures.length) {
   console.error(failures.join("\n"));
   process.exit(1);
 }
-console.log(`Release version ${canonical} is consistent across ${versions.size + 1} manifests and the changelog.`);
+console.log(`Release version ${canonical} is consistent across manifests, lockfiles, iOS build ${build} and the changelog.`);

@@ -1,3 +1,4 @@
+import { version as packageVersion } from "../../../package.json";
 import type {
   BackupDestination,
   BackupRun,
@@ -18,9 +19,7 @@ import type {
   ScanStatus,
   SavedSearch,
   SlicerApplication,
-  Tag,
-  WebSource,
-  WebSourcePreview
+  Tag
 } from "../../types";
 
 const now = Date.now();
@@ -78,7 +77,6 @@ let materials: Material[] = [
   { id: "m-pla", name: "Matte PLA", materialType: "PLA", colorName: "Bone", colorHex: "#e9e2d3", spoolPriceMinor: 1599, currency: "EUR", spoolWeightG: 1000, density: 1.24, updatedAt: new Date().toISOString() }
 ];
 
-let webSources: WebSource[] = [];
 let preferences: Record<string, string> = {};
 let backupDestinations: BackupDestination[] = [];
 let backupRuns: BackupRun[] = [];
@@ -119,6 +117,7 @@ export const demoRoot: LibraryRoot = {
   id: "demo-root", path: "/Users/you/3D Models", displayName: "3D Models", status: "online",
   lastScanAt: new Date().toISOString(), modelCount: models.length, rootKind: "linked"
 };
+let linkedRoots = [demoRoot];
 let managedRoot: LibraryRoot | undefined = {
   id: "managed-root", path: "/Users/you/Volum", displayName: "Volum", status: "online",
   lastScanAt: new Date().toISOString(), modelCount: 0, rootKind: "managed"
@@ -128,6 +127,20 @@ export async function mockInvoke<T>(command: string, args: Record<string, unknow
   await new Promise((resolve) => setTimeout(resolve, command === "list_models" ? 80 : 25));
   switch (command) {
     case "get_backend_connection": return { mode: "local", configured: false, online: true, mirrorEnabled: false } as T;
+    case "get_pending_library_migration": return null as T;
+    case "inspect_library_migration": return {
+      stats: {
+        projects: models.length, files: models.reduce((total, model) => total + model.assetCount, 0),
+        photos: 0, collections: collections.length, tags: tags.length,
+        linkedProjects: models.filter(model => model.storageMode === "linked").length,
+        managedProjects: models.filter(model => model.storageMode === "managed").length,
+        missingFiles: 0, totalBytes: models.length * 1_000_000,
+      },
+      missing: [], unreadablePhotos: [], canMigrate: true
+    } as T;
+    case "connect_remote_server":
+    case "start_library_migration":
+      throw new Error("Open Volum Desktop to connect to a server or transfer a library.");
     case "get_remote_mirror_settings": return remoteMirror as T;
     case "configure_remote_mirror": {
       remoteMirror = { ...remoteMirror, enabled: Boolean(args.enabled), path: args.path ? String(args.path) : remoteMirror.path, mode: args.mode === "selected" ? "selected" : remoteMirror.mode };
@@ -141,13 +154,14 @@ export async function mockInvoke<T>(command: string, args: Record<string, unknow
     case "get_companion_status": return companionStatus as T;
     case "set_companion_enabled": {
       const enabled = Boolean(args.enabled);
+      const manual = companionStatus.networkMode === "custom" || companionStatus.networkMode === "cloudflare-tunnel";
+      const port = companionStatus.networkMode === "embedded-tailscale" ? 80 : 43821;
       companionStatus = {
-        ...companionStatus,
-        enabled,
-        running: enabled && companionStatus.tailnetState === "connected",
-        tailnetIp: enabled && companionStatus.tailnetState === "connected" ? "100.64.0.10" : undefined,
-        dnsName: enabled && companionStatus.tailnetState === "connected" ? "volum.example.ts.net" : undefined,
-        baseUrl: enabled && companionStatus.tailnetState === "connected" ? "http://volum.example.ts.net:43821" : undefined
+        ...companionStatus, enabled, running: enabled, port,
+        tailnetState: manual ? "inactive" : enabled ? "connected" : "stopped",
+        tailnetIp: enabled && !manual ? "100.64.0.10" : undefined,
+        dnsName: enabled && !manual ? "volum.example.ts.net" : undefined,
+        baseUrl: !enabled ? undefined : manual ? companionStatus.publicUrl : port === 80 ? "http://volum.example.ts.net" : "http://100.64.0.10:43821",
       };
       return companionStatus as T;
     }
@@ -160,17 +174,17 @@ export async function mockInvoke<T>(command: string, args: Record<string, unknow
       return companionStatus as T;
     }
     case "set_companion_network": {
-      const networkMode = args.mode === "custom" ? "custom" : args.mode === "system-tailscale" ? "system-tailscale" : "embedded-tailscale";
+      const networkMode = args.mode as CompanionStatus["networkMode"];
+      const manual = networkMode === "custom" || networkMode === "cloudflare-tunnel";
+      const publicUrl = manual ? new URL(String(args.publicUrl)).origin : undefined;
       companionStatus = {
-        ...companionStatus,
-        networkMode,
+        ...companionStatus, networkMode,
         tailnetHostname: String(args.tailnetHostname ?? companionStatus.tailnetHostname),
-        bindAddress: networkMode === "custom" ? String(args.bindAddress ?? "") : undefined,
-        publicUrl: networkMode === "custom" ? String(args.publicUrl ?? "") : undefined,
-        baseUrl: networkMode === "custom" ? String(args.publicUrl ?? "") : companionStatus.baseUrl,
-        transport: networkMode === "custom" ? (String(args.publicUrl ?? "").startsWith("https://") ? "https" : "private-http") : "tailscale-http"
+        bindAddress: networkMode === "cloudflare-tunnel" ? "127.0.0.1" : networkMode === "custom" ? String(args.bindAddress ?? "") : undefined,
+        publicUrl,
+        transport: manual ? (publicUrl?.startsWith("https://") ? "https" : "private-http") : "tailscale-http"
       };
-      return companionStatus as T;
+      return mockInvoke<T>("set_companion_enabled", { enabled: companionStatus.enabled });
     }
     case "begin_companion_tailnet_sign_in": {
       const hostname = String(args.hostname ?? "volum");
@@ -201,11 +215,28 @@ export async function mockInvoke<T>(command: string, args: Record<string, unknow
       return { serverId: companionStatus.serverId, serverName: "volum-desktop", baseUrl: companionStatus.baseUrl, secret: payload.secret, expiresAt, transport, qrPayload: JSON.stringify(payload) } as T;
     }
     case "revoke_companion_device": companionStatus = { ...companionStatus, devices: companionStatus.devices.filter((device) => device.id !== args.deviceId) }; return companionStatus as T;
-    case "list_roots": return [...(managedRoot ? [managedRoot] : []), demoRoot] as T;
-    case "add_library_root": return demoRoot as T;
-    case "remove_library_root": return undefined as T;
-    case "reconnect_library_root": return { ...demoRoot, path: String(args.path), status: "online" } as T;
-    case "start_scan": return undefined as T;
+    case "list_roots": return [...(managedRoot ? [managedRoot] : []), ...linkedRoots] as T;
+    case "add_library_root": {
+      const path = String(args.path);
+      const existing = linkedRoots.find(root => root.path === path);
+      if (existing) return existing as T;
+      const root: LibraryRoot = { id: crypto.randomUUID(), path, displayName: path.split("/").pop() || path, status: "online", modelCount: 0, rootKind: "linked" };
+      linkedRoots = [...linkedRoots, root];
+      return root as T;
+    }
+    case "remove_library_root": linkedRoots = linkedRoots.filter(root => root.id !== args.rootId); return undefined as T;
+    case "reconnect_library_root": {
+      const root = linkedRoots.find(root => root.id === args.rootId) ?? managedRoot;
+      if (!root) throw new Error("Library not found");
+      const next = { ...root, path: String(args.path), status: "online" as const };
+      if (root.rootKind === "managed") managedRoot = next;
+      else linkedRoots = linkedRoots.map(item => item === root ? next : item);
+      return next as T;
+    }
+    case "start_scan": {
+      linkedRoots = linkedRoots.map(root => root.id === args.rootId ? { ...root, lastScanAt: new Date().toISOString() } : root);
+      return undefined as T;
+    }
     case "pause_scan": return undefined as T;
     case "get_managed_library_status": return { root: managedRoot, projectsPath: managedRoot ? `${managedRoot.path}/Projects` : undefined, inboxPath: managedRoot ? `${managedRoot.path}/Inbox` : undefined, trashPath: managedRoot ? `${managedRoot.path}/Trash` : undefined } as T;
     case "configure_managed_library": managedRoot = { id: "managed-root", path: String(args.path), displayName: String(args.path).split(/[\\/]/).pop() || "Volum", status: "online", modelCount: 0, rootKind: "managed" }; return managedRoot as T;
@@ -260,7 +291,6 @@ export async function mockInvoke<T>(command: string, args: Record<string, unknow
         rootId: demoRoot.id, rootName: demoRoot.displayName, rootPath: demoRoot.path,
         collectionIds: memberships[model.id] ?? [],
         tags: tags.filter((tag) => tagMemberships[model.id]?.includes(tag.id)),
-        webSource: webSources.find((source) => source.modelId === model.id),
          assets: [{ id: model.primaryAssetId!, filename: `${model.displayName.toLocaleLowerCase().replaceAll(" ", "-")}.${model.primaryExtension}`, extension: model.primaryExtension, relativePath: `${model.relativeFolder}/${model.displayName}.${model.primaryExtension}`, byteSize: 1_842_650 + Number(model.id.split("-")[1]) * 124_000, modifiedAt: model.modifiedAt, parseStatus: "ready", metadata: { dimensionsMm: model.dimensionsMm, triangleCount: 48240, ...(model.primaryExtension === "3mf" ? { threeMf: { slicer: "Bambu Studio", printer: "Bambu Lab A1", printProfile: "0.20mm Standard", nozzleDiameterMm: .4, layerHeightMm: .2, plates: [{ index: 1, objectCount: 2, objectNames: [model.displayName, "Support"], filamentGrams: 42.3, printTimeSeconds: 7320, materialNames: ["PLA"], bedType: "Textured Plate", thumbnail: false }] } } : {}) }, missing: false, role: "printable" }]
       } as T;
     }
@@ -330,7 +360,7 @@ export async function mockInvoke<T>(command: string, args: Record<string, unknow
     }
     case "delete_assembly_step": Object.values(projectDocs).forEach((docs) => docs.assemblySteps = docs.assemblySteps.filter((step) => step.id !== args.stepId)); return undefined as T;
     case "get_project_photo": return new ArrayBuffer(0) as T;
-    case "inspect_project_package": return { formatVersion: 1, appVersion: "0.3.0", packageProjectId: "demo-package", packageExportId: crypto.randomUUID(), projectName: "Portable demo project", exportedAt: new Date().toISOString(), fileCount: 2, photoCount: 3, bomItemCount: 4, assemblyStepCount: 2, totalBytes: 4_200_000, alreadyImported: false } as T;
+    case "inspect_project_package": return { formatVersion: 1, appVersion: packageVersion, packageProjectId: "demo-package", packageExportId: crypto.randomUUID(), projectName: "Portable demo project", exportedAt: new Date().toISOString(), fileCount: 2, photoCount: 3, bomItemCount: 4, assemblyStepCount: 2, totalBytes: 4_200_000, alreadyImported: false } as T;
     case "export_project_package": return undefined as T;
     case "import_project_package": return "demo-1" as T;
     case "list_saved_searches": return savedSearches as T;
@@ -360,27 +390,6 @@ export async function mockInvoke<T>(command: string, args: Record<string, unknow
     case "dismiss_duplicate_match":
     case "cleanup_duplicate_group": return undefined as T;
     case "list_materials": return materials as T;
-    case "preview_web_source": {
-      const url = String(args.url);
-      const provider = url.includes("makerworld.com") ? "makerworld" : "printables";
-      return { provider, remoteId: "12345", canonicalUrl: url, title: provider === "makerworld" ? "Modular Desk Organizer" : "Useful Wall Bracket", creator: "Demo Maker", description: "A practical printable model saved from the web.", license: "CC BY 4.0", filamentGrams: provider === "makerworld" ? 42.3 : undefined } as WebSourcePreview as T;
-    }
-    case "list_web_sources": return webSources as T;
-    case "save_web_source": {
-      const preview = args.preview as WebSourcePreview;
-      const existing = webSources.find((source) => source.canonicalUrl === preview.canonicalUrl);
-      const timestamp = new Date().toISOString();
-      const source: WebSource = { ...preview, id: existing?.id ?? crypto.randomUUID(), status: existing?.status ?? "saved", rootId: existing?.rootId, relativePath: existing?.relativePath, modelId: existing?.modelId, fetchedAt: timestamp, createdAt: existing?.createdAt ?? timestamp, updatedAt: timestamp };
-      webSources = [...webSources.filter((item) => item.id !== source.id), source];
-      return source as T;
-    }
-    case "delete_web_source": webSources = webSources.filter((source) => source.id !== args.sourceId); return undefined as T;
-    case "attach_web_source_file": {
-      const source = webSources.find((item) => item.id === args.sourceId)!;
-      const attached = { ...source, status: "importing", rootId: demoRoot.id, relativePath: `Web Imports/${source.provider}/${source.title}/download.3mf`, updatedAt: new Date().toISOString() } as WebSource;
-      webSources = webSources.map((item) => item.id === attached.id ? attached : item);
-      return attached as T;
-    }
     case "save_material": {
       const input = args.input as Omit<Material, "id" | "updatedAt"> & { id?: string };
       const material = { ...input, id: input.id ?? crypto.randomUUID(), updatedAt: new Date().toISOString() } as Material;
@@ -390,6 +399,14 @@ export async function mockInvoke<T>(command: string, args: Record<string, unknow
     case "get_scan_status": return { rootId: args.rootId, state: "complete", discovered: models.length, processed: models.length, errors: 0 } as T;
     case "get_preferences": return preferences as T;
     case "clear_preview_cache": return undefined as T;
+    case "get_nurb_sources": return {
+      folders: linkedRoots.some(root => root.id === "demo-root") ? [{
+        path: "/Users/you/3D Models/Workshop/Tool Wall", name: "Tool Wall", parts: ["bracket", "clip"],
+        models: [{ id: "demo-2", name: "Tool Wall Bracket", assetId: "asset-2", extension: "stl", modifiedAt: models[1]?.modifiedAt }]
+      }] : []
+    } as T;
+    case "list_nurb_projects": return [] as T;
+    case "get_nurb_preview": return new ArrayBuffer(0) as T;
     case "list_slicer_apps": return [
       { id: "bambu-studio", name: "Bambu Studio", path: "/Applications/BambuStudio.app", installed: true, custom: false, brandColor: "#00ae42" },
       { id: "orca-slicer", name: "OrcaSlicer", installed: false, custom: false, brandColor: "#1f9ad6" },
@@ -433,7 +450,7 @@ export async function mockInvoke<T>(command: string, args: Record<string, unknow
     case "list_backup_runs": return backupRuns as T;
     case "list_destination_archives": return backupRuns.filter((run) => run.destinationId === args.destinationId && run.status === "complete").map((run) => ({ key: run.filename, filename: run.filename, byteSize: run.byteSize, modifiedAt: run.completedAt })) as T;
     case "prepare_restore_from_path":
-    case "prepare_restore_from_destination": return { token: crypto.randomUUID(), appVersion: "0.3.0", createdAt: new Date().toISOString(), byteSize: 2_400_000, counts: { libraries: 1, models: models.length, collections: collections.length, tags: tags.length, webSources: webSources.length } } as T;
+    case "prepare_restore_from_destination": return { token: crypto.randomUUID(), appVersion: packageVersion, createdAt: new Date().toISOString(), byteSize: 2_400_000, counts: { libraries: 1, models: models.length, collections: collections.length, tags: tags.length } } as T;
     case "commit_prepared_restore": return undefined as T;
     case "cancel_prepared_restore": return undefined as T;
     case "open_external_url": window.open(String(args.url), "_blank", "noopener,noreferrer"); return undefined as T;

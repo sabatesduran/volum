@@ -1,6 +1,6 @@
 [package]
 name = "volum"
-version = "0.3.0"
+version = "0.4.0"
 description = "A beautiful home for your 3D projects"
 authors = ["Volum contributors"]
 edition = "2021"
@@ -15,7 +15,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build.workspace = true
 
 [dependencies]
-volum-server = { path = "../../../crates/volum-server", version = "0.3.0", features = ["embedded-tailscale"] }
+volum-server = { path = "../../../crates/volum-server", version = "0.4.0", features = ["embedded-tailscale"] }
 tauri = { workspace = true, features = ["wry", "tray-icon", "image-png"] }
 tauri-plugin-dialog = "2.4.0"
 tauri-plugin-fs = "2"
@@ -39,6 +39,9 @@ regex = "1"
 walkdir = "2"
 blake3 = "1"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+plist = "1"
 
 [dev-dependencies]
 tempfile = "3"

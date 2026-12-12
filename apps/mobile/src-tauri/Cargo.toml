@@ -1,6 +1,6 @@
 [package]
 name = "volum-companion"
-version = "0.3.0"
+version = "0.4.0"
 description = "Volum Companion for iOS and Android"
 authors = ["Volum contributors"]
 edition = "2021"
@@ -14,11 +14,11 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build.workspace = true
 
 [dependencies]
+volum-transport = { path = "../../../crates/volum-transport", version = "0.1.0" }
 tauri = { workspace = true, features = ["wry"] }
 tauri-plugin-barcode-scanner = "2.5.3"
 tauri-plugin-dialog = "2.4.0"
 tauri-plugin-fs = "2.5.2"
-tauri-plugin-opener = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-stronghold = "2.4.0"
 tauri-plugin-app-locale = { path = "../../../crates/tauri-plugin-app-locale", version = "0.1.0" }
@@ -32,7 +32,7 @@ tokio-util.workspace = true
 futures-util.workspace = true
 ring = "0.17.14"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
-quick-xml = "0.42"
+volum-mesh = { path = "../../../crates/volum-mesh", version = "0.1.0" }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 keyring = { version = "3", default-features = false, features = ["apple-native"] }

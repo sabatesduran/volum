@@ -20,7 +20,6 @@ describe("settings navigation", () => {
 
   it("keeps old hashes useful and redirects unavailable local sections", () => {
     expect(normalizeSettingsSection("appearance", false)).toBe("general");
-    expect(normalizeSettingsSection("web-imports", false)).toBe("library");
     expect(normalizeSettingsSection("connection", false)).toBe("advanced");
     expect(normalizeSettingsSection("connection", true)).toBe("remote-library");
     expect(normalizeSettingsSection("backups", true)).toBe("remote-library");

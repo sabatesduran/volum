@@ -1,19 +1,20 @@
-import { open } from "@tauri-apps/plugin-dialog";
 import { Camera, Check, CircleAlert, FileBox, LoaderCircle, ShieldCheck, UploadCloud } from "lucide-react";
 import { useState } from "react";
 import { QuickCapturePanel } from "../capture/QuickCapturePanel";
 import { localizedError, t } from "../../lib/i18n";
-import { filenameFromFilePath } from "../../lib/transport";
+import { pickModelFile } from "../../lib/modelPicker";
 import type { Credential } from "../../types";
 
 export function UploadScreen({
   credential,
   photosEnabled,
+  connected = true,
   onOpen,
   onPreviewStl,
 }: {
   credential: Credential;
   photosEnabled: boolean;
+  connected?: boolean;
   onOpen: (id: string) => void;
   onPreviewStl: (filePath: string, filename: string) => Promise<void>;
 }) {
@@ -24,16 +25,7 @@ export function UploadScreen({
     setChoosing(true);
     setError("");
     try {
-      const selected = await open({
-        multiple: false,
-        directory: false,
-        title: t("Choose an STL, 3MF, OBJ, STEP, or STP file"),
-        filters: /android/i.test(navigator.userAgent)
-          ? undefined
-          : [{ name: t("3D files"), extensions: ["stl", "3mf", "obj", "step", "stp"] }],
-      });
-      if (!selected || Array.isArray(selected)) return;
-      await onPreviewStl(selected, filenameFromFilePath(selected));
+      await pickModelFile(onPreviewStl);
     } catch (reason) {
       setError(localizedError(reason));
     } finally {
@@ -47,7 +39,7 @@ export function UploadScreen({
       <button role="tab" aria-selected={mode === "file"} className={mode === "file" ? "is-active" : ""} onClick={() => setMode("file")}><UploadCloud /><span>{t("3D file")}</span>{mode === "file" && <Check className="capture-mode__check" />}</button>
     </div>
     {mode === "photo"
-      ? <QuickCapturePanel credential={credential} enabled={photosEnabled} onOpen={onOpen} />
+      ? <QuickCapturePanel credential={credential} enabled={photosEnabled} connected={connected} onOpen={onOpen} />
       : <>
         <section className="upload-card local-picker-card">
           <span className="upload-card__icon"><FileBox /></span>

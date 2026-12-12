@@ -1,3 +1,4 @@
+import { version as packageVersion } from "../../../package.json";
 import { confirmAction } from "../../lib/confirm";
 import { getVersion } from "@tauri-apps/api/app";
 import { openAppSettings } from "@tauri-apps/plugin-barcode-scanner";
@@ -28,19 +29,21 @@ import { isDemoCredential } from "../../lib/demo";
 import { languageDefinition, localizedError, t, useLanguage } from "../../lib/i18n";
 import { clearMediaCache, mediaCacheStats } from "../../lib/mediaCache";
 import { completionNotificationsEnabled, setCompletionNotifications } from "../../lib/notifications";
-import { clearOfflineProjects, listOfflineManifests } from "../../lib/offline";
+import { clearOfflineProjects, listOfflineManifests, listOfflineScopes } from "../../lib/offline";
 import { normalizeServerUrl, requestJson, verifyServerIdentity } from "../../lib/transport";
 import type { Credential, ServerStatus } from "../../types";
 
 export function SettingsScreen({
   credential,
   status,
+  syncFailed,
   onCredentialChange,
   onRefresh,
   onUnpair,
 }: {
   credential: Credential;
   status?: ServerStatus;
+  syncFailed?: boolean;
   onCredentialChange: (credential: Credential) => void;
   onRefresh: () => Promise<unknown>;
   onUnpair: () => void;
@@ -57,7 +60,7 @@ export function SettingsScreen({
   const [clearingMedia, setClearingMedia] = useState(false);
   const [completionAlerts, setCompletionAlerts] = useState(completionNotificationsEnabled);
   const [notificationBusy, setNotificationBusy] = useState(false);
-  const [appVersion, setAppVersion] = useState("0.3.0");
+  const [appVersion, setAppVersion] = useState(packageVersion);
   const language = useLanguage();
   const demo = isDemoCredential(credential);
   const offline = useQuery({
@@ -65,6 +68,12 @@ export function SettingsScreen({
     queryFn: () => listOfflineManifests(credential.serverId),
     staleTime: Infinity,
   });
+  const scopes = useQuery({
+    queryKey: ["offline-scopes", credential.serverId],
+    queryFn: () => listOfflineScopes(credential.serverId),
+    staleTime: Infinity,
+  });
+  const canClear = Boolean(offline.data?.length || scopes.data?.length);
   const media = useQuery({
     queryKey: ["media-cache", credential.serverId],
     queryFn: () => mediaCacheStats(credential.serverId),
@@ -121,15 +130,12 @@ export function SettingsScreen({
   };
 
   const clearCache = async () => {
-    if (!offline.data?.length || !await confirmAction(t("Remove {count} offline {projects} from this device?", {
-      count: offline.data.length,
-      projects: t(offline.data.length === 1 ? "project" : "projects"),
-    }))) return;
+    if (!canClear || !await confirmAction(t("Remove all saved projects and offline views from this device? Server files will stay intact."))) return;
     setClearingCache(true);
     setAddressError("");
     try {
       await clearOfflineProjects(credential.serverId);
-      await offline.refetch();
+      await Promise.all([offline.refetch(), scopes.refetch()]);
       queryClient.removeQueries({ queryKey: ["offline-project", credential.serverId] });
     } catch (reason) {
       setAddressError(localizedError(reason));
@@ -203,23 +209,25 @@ export function SettingsScreen({
         <small>{t("Explore sample projects without an account or a connection to Volum Desktop. Changes and uploads are disabled.")}</small>
       </div>
     </section> : <section className="mobile-settings-card">
-      <span className="settings-icon is-online"><Wifi /></span>
+      <span className={status ? "settings-icon is-online" : "settings-icon"}><Wifi /></span>
       <div>
         <strong>{credential.serverName}</strong>
-        <small>{status ? `${status.projectCount} ${t("projects")} · ${t("Connected")}` : "Volum Desktop"}</small>
-        <label className="server-address">
-          <span>{t("Server address")}</span>
-          <div>
-            <input value={address} disabled={savingAddress || testingConnection} autoCapitalize="off" autoCorrect="off" onChange={(event) => { setAddress(event.target.value); setAddressError(""); setConnectionTest(undefined); }} />
-            <button disabled={savingAddress || testingConnection || address.trim() === credential.baseUrl} onClick={() => void saveAddress()}>
-              {savingAddress ? <LoaderCircle className="spin" /> : t("Save")}
-            </button>
-          </div>
-          <small>{t("Use a private HTTP origin or any trusted HTTPS origin.")}</small>
-        </label>
-        <button className="settings-action-button settings-test-button" disabled={savingAddress || testingConnection || !address.trim()} onClick={() => void testConnection()}>
-          {testingConnection ? <LoaderCircle className="spin" /> : <Wifi />}{testingConnection ? t("Testing connection…") : t("Test connection")}
-        </button>
+        <small>{status ? `${status.projectCount} ${t(status.projectCount === 1 ? "project" : "projects")} · ${t("Connected")}` : t("Offline")}</small>
+      </div>
+      <div className="server-address">
+        <label htmlFor="server-url">{t("Server address")}</label>
+        <input id="server-url" value={address} disabled={savingAddress || testingConnection}
+          inputMode="url" spellCheck={false} autoCapitalize="off" autoCorrect="off" aria-describedby="server-url-hint"
+          onChange={(event) => { setAddress(event.target.value); setAddressError(""); setConnectionTest(undefined); }} />
+        <small id="server-url-hint">{t("Use a private HTTP origin or any trusted HTTPS origin.")}</small>
+        <div className="server-actions">
+          <button className="settings-action-button settings-test-button" disabled={savingAddress || testingConnection || !address.trim()} onClick={() => void testConnection()}>
+            {testingConnection ? <LoaderCircle className="spin" /> : <Wifi />}{testingConnection ? t("Testing connection…") : t("Test connection")}
+          </button>
+          <button className="settings-action-button" disabled={savingAddress || testingConnection || !address.trim() || address.trim() === credential.baseUrl} onClick={() => void saveAddress()}>
+            {savingAddress ? <LoaderCircle className="spin" /> : t("Save")}
+          </button>
+        </div>
         {connectionTest && <div className={`connection-test-result ${connectionTest.success ? "is-success" : "is-error"}`} role={connectionTest.success ? "status" : "alert"}>
           {connectionTest.success ? <CircleCheck /> : <CircleAlert />}<span>{connectionTest.message}</span>
         </div>}
@@ -266,7 +274,9 @@ export function SettingsScreen({
         <small>{offline.data?.length
           ? `${offline.data.length} ${t(offline.data.length === 1 ? "project" : "projects")} · ${formatBytes(offline.data.reduce((total, item) => total + item.byteSize, 0))}`
           : t("No project snapshots are stored on this device.")}</small>
-        <button className="settings-cache-button" disabled={clearingCache || !offline.data?.length} onClick={() => void clearCache()}>
+        <small>{t("Save a project or a view from the library. Details, photo previews and the 3D view refresh while Volum is open. Editing and original files need the server.")}</small>
+        {syncFailed && canClear && <small role="alert">{t("Some offline copies could not refresh. Volum will retry while connected.")}</small>}
+        <button className="settings-cache-button" disabled={clearingCache || !canClear} onClick={() => void clearCache()}>
           {clearingCache ? <LoaderCircle className="spin" /> : <Trash2 />}{t("Clear offline projects")}
         </button>
       </div>

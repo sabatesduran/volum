@@ -11,12 +11,15 @@ permissions:
 jobs:
   validate-release:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: 22.23.4
       - name: Verify release versions and tag
+        id: version
         run: |
           set -euo pipefail
           args=()
@@ -24,6 +27,7 @@ jobs:
             args+=(--tag "${GITHUB_REF#refs/tags/}")
           fi
           node scripts/check-release-version.mjs "${args[@]}"
+          echo "tag=v$(jq -r .version package.json)" >> "$GITHUB_OUTPUT"
 
   linux-appimage:
     needs: validate-release
@@ -176,7 +180,7 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: validate-release
+    needs: [validate-release, linux-appimage, windows-installer]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
@@ -328,6 +332,16 @@ jobs:
             updater/latest.json > updater/latest-platforms.json
           mv updater/latest-platforms.json updater/latest.json
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" updater/latest.json --clobber
+
+  # A release created with GITHUB_TOKEN does not fire another release workflow.
+  publish-server:
+    needs: [validate-release, publish-platforms]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/server-image.yml
+    with:
+      release_tag: ${{ needs.validate-release.outputs.tag }}
 
   publish-arch:
     needs: [publish-platforms, linux-appimage]

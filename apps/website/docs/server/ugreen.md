@@ -58,7 +58,7 @@ Replace `192.168.1.50` with the NAS address your phone can reach and fill the bl
 2. Open `http://192.168.1.50:43821` in a browser.
 3. Sign in with `VOLUM_ADMIN_PASSWORD`.
 4. Select **Pair device**.
-5. In Volum on the phone, select **Scan desktop code** and scan the QR.
+5. In Volum on the phone, select **Scan pairing code** and scan the QR.
 6. Review the address and select **Verify and connect**.
 
 The new phone appears immediately under **Paired devices**. The QR expires after five minutes and works only once.

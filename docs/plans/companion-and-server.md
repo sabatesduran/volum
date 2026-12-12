@@ -34,7 +34,7 @@ Current implementation includes:
 - [x] Desktop Companion Access settings, QR display, status, device list, and revocation.
 - [x] One Tauri React mobile codebase plus generated iOS and Android native projects.
 - [x] QR/manual pairing, native encrypted credential storage, native HTTPS/private-network Rust transport, library/favorites/collections/search, and project details.
-- [x] Project photos, custom fields, BOM, assembly steps, files, tags, source attribution, and cover thumbnails.
+- [x] Project photos, custom fields, BOM, assembly steps, files, tags, and cover thumbnails.
 - [x] Bounded, streaming STL/3MF/OBJ/STEP/STP and photo uploads with progress and native cancellation.
 - [x] Editable paired server origin with HTTP port `43821` defaulting, paired-server identity verification, and pull-to-refresh/loading states.
 - [x] Native display name and layered platform icons use the Volum brand; “companion” remains a role and protocol name.
@@ -112,8 +112,7 @@ The current product is particularly suited to this because it already stores:
 - project notes;
 - material and cost estimates;
 - bills of materials;
-- ordered assembly steps with linked parts and photos;
-- source attribution from MakerWorld and Printables.
+- ordered assembly steps with linked parts and photos.
 
 These are useful away from the desktop even when the phone is not allowed to manipulate the underlying files.
 
@@ -472,7 +471,7 @@ Required:
 - Project detail and asset metadata.
 - Project photos and cover photos.
 - Custom values, BOM, and assembly guide.
-- Notes, tags, collection membership, cost estimate, web source, and 3MF profile as read-only data.
+- Notes, tags, collection membership, cost estimate, and 3MF profile as read-only data.
 - Thumbnail and photo cache.
 - Last-synced offline browsing.
 - Light, dark, and system themes.
@@ -586,7 +585,6 @@ Important field decisions:
 - Keep `rootName`, `folderName`, and a sanitized display folder when useful.
 - Omit absolute roots and OS-native paths.
 - Omit asset `relativePath` initially; expose `filename`, role, extension, size, modified date, parse state, and metadata.
-- Keep public source URLs because they are intentional user-facing attribution links.
 - Add stable revision fields for covers, photos, and projects to drive cache invalidation.
 
 ### 10.3 Initial endpoints
@@ -1079,7 +1077,6 @@ Each phase should land as one or more reviewable pull requests and preserve all 
 - [x] Implement project detail with safe metadata and sanitized file records.
 - [x] Implement the project photo gallery.
 - [x] Implement custom fields, BOM, and assembly guide.
-- [x] Implement source attribution.
 - [x] Add intentional, validated external URL opening.
 - [x] Implement 3MF profile and plate-thumbnail display.
 - [x] Implement empty, loading, error, offline, and revoked states.

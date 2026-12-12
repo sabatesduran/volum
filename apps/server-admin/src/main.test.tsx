@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const { mocks, MockWebApiError } = vi.hoisted(() => {
   class WebApiError extends Error {
@@ -93,10 +93,42 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
 describe("server administrator", () => {
+  it("pauses pairing requests while hidden and stops them once a device connects", async () => {
+    mocks.loadCredential.mockResolvedValue(credential);
+    render(<App />);
+    await screen.findByText("Workshop phone");
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    vi.useFakeTimers();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Pair device" })); });
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event("visibilitychange"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(mocks.listDevices).toHaveBeenCalledOnce();
+    mocks.listDevices.mockResolvedValue([...devices, { ...devices[0], id: "phone-2" }]);
+    hidden.mockReturnValue(false);
+    await act(async () => { fireEvent(document, new Event("visibilitychange")); });
+    expect(screen.getByText("Device connected")).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(mocks.listDevices).toHaveBeenCalledTimes(2);
+  });
+
+  it("checks once at expiry and then stops polling", async () => {
+    mocks.loadCredential.mockResolvedValue(credential);
+    render(<App />);
+    await screen.findByText("Workshop phone");
+    vi.useFakeTimers();
+    mocks.createPairing.mockResolvedValueOnce({ expiresAt: new Date(Date.now() + 4_000).toISOString(), qrPayload: "payload" });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Pair device" })); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(screen.getByText("Code expired")).toBeTruthy();
+    expect(mocks.listDevices).toHaveBeenCalledTimes(3);
+  });
+
   it("signs in and persists a separate browser credential", async () => {
     render(<App />);
     await screen.findByRole("heading", { name: "Sign in to Workshop" });

@@ -1,7 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Camera, Check, CircleAlert, FileImage, LoaderCircle, Search, ShieldCheck, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { cancelUpload, requestJson, uploadProjectPhoto } from "../../lib/transport";
+import { useDebouncedSearch } from "../../lib/useDebouncedSearch";
+import { isDemoCredential } from "../../lib/demo";
 import { notifyCompletion } from "../../lib/notifications";
 import { localizedError, t, useLanguage } from "../../lib/i18n";
 import type {
@@ -15,17 +17,19 @@ import type {
 export function QuickCapturePanel({
   credential,
   enabled,
+  connected,
   onOpen,
 }: {
   credential: Credential;
   enabled: boolean;
+  connected: boolean;
   onOpen: (id: string) => void;
 }) {
   useLanguage();
   const queryClient = useQueryClient();
   const input = useRef<HTMLInputElement>(null);
   const [projectId, setProjectId] = useState("");
-  const [search, setSearch] = useState("");
+  const search = useDebouncedSearch();
   const [file, setFile] = useState<File>();
   const [preview, setPreview] = useState("");
   const [caption, setCaption] = useState("");
@@ -34,21 +38,16 @@ export function QuickCapturePanel({
   const [uploadId, setUploadId] = useState("");
   const [canceling, setCanceling] = useState(false);
   const [error, setError] = useState("");
+  const params = new URLSearchParams({ limit: "100", sort: "modified" });
+  if (search.query) params.set("search", search.query);
   const projects = useQuery({
-    queryKey: ["quick-capture-projects"],
-    queryFn: () => requestJson<CompanionPage<ProjectSummary>>(
-      credential,
-      "/api/v1/projects?limit=100&sort=modified",
-    ),
-    enabled,
+    queryKey: ["quick-capture-projects", credential.serverId, search.query],
+    queryFn: () => requestJson<CompanionPage<ProjectSummary>>(credential, `/api/v1/projects?${params}`),
+    enabled: enabled && !search.pending,
   });
-  const visibleProjects = useMemo(() => {
-    const needle = search.trim().toLocaleLowerCase();
-    const items = projects.data?.items ?? [];
-    return needle
-      ? items.filter((project) => `${project.displayName} ${project.folderName}`.toLocaleLowerCase().includes(needle))
-      : items;
-  }, [projects.data?.items, search]);
+  const visibleProjects = enabled && !search.pending && !projects.isError ? projects.data?.items ?? [] : [];
+  const selectedProject = visibleProjects.find((project) => project.id === projectId);
+  const loadingProjects = enabled && (search.pending || projects.isLoading);
 
   useEffect(() => {
     if (!file) { setPreview(""); return; }
@@ -65,7 +64,7 @@ export function QuickCapturePanel({
   };
 
   const upload = async () => {
-    if (!file || !projectId) return;
+    if (!file || !selectedProject || uploading) return;
     setUploading(true); setError(""); setProgress(undefined);
     const nextUploadId = crypto.randomUUID();
     setUploadId(nextUploadId);
@@ -89,8 +88,7 @@ export function QuickCapturePanel({
         queryClient.invalidateQueries({ queryKey: ["projects"] }),
         queryClient.invalidateQueries({ queryKey: ["status"] }),
       ]);
-      const project = projects.data?.items.find((item) => item.id === projectId);
-      await notifyCompletion(t("Photo added"), project ? t("Saved to {name}.", { name: project.displayName }) : t("Saved to your Volum project."));
+      await notifyCompletion(t("Photo added"), t("Saved to {name}.", { name: selectedProject.displayName }));
       onOpen(projectId);
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : String(reason);
@@ -119,6 +117,9 @@ export function QuickCapturePanel({
     : 0;
 
   return <section className="quick-capture-card">
+    {!enabled && <small className="upload-unavailable">{isDemoCredential(credential)
+      ? t("The demo library is read-only.")
+      : connected ? t("The server has disabled photo uploads for paired devices.") : t("Connect to your library to upload photos.")}</small>}
     <input
       ref={input}
       className="visually-hidden"
@@ -138,19 +139,31 @@ export function QuickCapturePanel({
       <button disabled={!enabled || uploading} onClick={() => choose(true)}><Camera />{t("Take photo")}</button>
       <button disabled={!enabled || uploading} onClick={() => choose(false)}><FileImage />{t("Photo library")}</button>
     </div>
-    <label className="upload-name">
-      <span>{t("Project")}</span>
-      <div className="capture-project-search"><Search /><input value={search} placeholder={t("Filter projects")} onChange={(event) => setSearch(event.target.value)} /></div>
-      <select value={projectId} disabled={uploading || projects.isLoading} onChange={(event) => setProjectId(event.target.value)}>
-        <option value="">{t("Choose a project")}</option>
+    <div className="upload-name">
+      <label htmlFor="capture-project">{t("Project")}</label>
+      <div className="capture-project-search">
+        <Search />
+        <input aria-label={t("Filter projects")} value={search.value} disabled={!enabled || uploading}
+          placeholder={t("Filter projects")} onChange={(event) => {
+            setProjectId("");
+            search.change(event.target.value);
+          }} />
+      </div>
+      <select id="capture-project" value={selectedProject?.id ?? ""} disabled={uploading || !visibleProjects.length}
+        onChange={(event) => setProjectId(event.target.value)}>
+        <option value="">{loadingProjects ? t("Loading projects…") : enabled && !projects.isError && !visibleProjects.length
+          ? t("No matching projects") : t("Choose a project")}</option>
         {visibleProjects.map((project) => <option key={project.id} value={project.id}>{project.displayName} · {project.folderName}</option>)}
       </select>
-    </label>
+      {enabled && projects.isError && !search.pending && <div role="alert" className="error-banner">
+        {localizedError(projects.error)}
+        <button className="text-button" disabled={projects.isFetching} onClick={() => void projects.refetch()}>{t("Try again")}</button>
+      </div>}
+    </div>
     {file && <label className="upload-name"><span>{t("Caption")}</span><input value={caption} maxLength={500} disabled={uploading} placeholder={t("What does this photo show?")} onChange={(event) => setCaption(event.target.value)} /></label>}
     {uploading && <div className="upload-status" role="status" aria-live="polite"><div><LoaderCircle className="spin" /><strong>{canceling ? t("Canceling upload") : t("Sending photo")}</strong><span>{percent}%</span></div><div className="upload-progress"><span style={{ width: `${percent}%` }} /></div><small>{t("Volum Desktop validates and stores the original.")}</small><button className="cancel-upload-button" disabled={canceling} onClick={() => void cancel()}><X />{canceling ? t("Canceling…") : t("Cancel upload")}</button></div>}
     {error && <div className="error-banner" role="alert"><CircleAlert />{error}</div>}
-    <button className="button button--primary button--large" disabled={!enabled || !projectId || !file || uploading} onClick={() => void upload()}>{uploading ? <LoaderCircle className="spin" /> : <Check />}{uploading ? `${t("Uploading")} ${percent}%` : t("Add photo to project")}</button>
-    {!enabled && <small className="upload-unavailable">{t("Enable organization writes in Volum Desktop to add photos.")}</small>}
+    <button className="button button--primary button--large" disabled={!selectedProject || !file || uploading} onClick={() => void upload()}>{uploading ? <LoaderCircle className="spin" /> : <Check />}{uploading ? `${t("Uploading")} ${percent}%` : t("Add photo to project")}</button>
     <p className="upload-privacy"><ShieldCheck />{t("Sent directly through your chosen network. No Volum cloud or relay.")}</p>
   </section>;
 }

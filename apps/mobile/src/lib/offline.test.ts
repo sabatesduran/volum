@@ -15,10 +15,12 @@ vi.mock("./transport", async (importOriginal) => ({
 import {
   clearOfflineProjects,
   getOfflineProject,
+  listOfflineLibrary,
   listOfflineManifests,
   listOfflineScopes,
   removeOfflineProject,
   removeOfflineScope,
+  refreshOfflineLibrary,
   storeOfflineProject,
   syncOfflineScope,
 } from "./offline";
@@ -101,10 +103,13 @@ function seedVersionOne(value: OfflineProjectSnapshot) {
   });
 }
 
-function seedVersionTwo(value: OfflineProjectSnapshot) {
+function seedSnapshot(value: OfflineProjectSnapshot, version: 2 | 3) {
   return new Promise<void>((resolve, reject) => {
-    const request = indexedDB.open(databaseName, 2);
-    request.onupgradeneeded = () => request.result.createObjectStore("projects", { keyPath: "manifest.key" });
+    const request = indexedDB.open(databaseName, version);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore("projects", { keyPath: "manifest.key" });
+      if (version === 3) request.result.createObjectStore("scopes", { keyPath: "key" });
+    };
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
       const database = request.result;
@@ -135,6 +140,8 @@ describe("offline project repository", () => {
 
     expect(await getOfflineProject("server-a", "one")).toBeUndefined();
     expect(await getOfflineProject("server-a", "two")).toBeDefined();
+    expect((await listOfflineLibrary("server-a")).map((item) => item.detail.id)).toEqual(["two"]);
+    expect((await listOfflineManifests("server-a")).map((item) => item.projectId)).toEqual(["two"]);
   });
 
   it("clears only the unpaired Desktop cache", async () => {
@@ -145,6 +152,9 @@ describe("offline project repository", () => {
 
     expect(await listOfflineManifests("server-a")).toEqual([]);
     expect(await listOfflineManifests("server-b")).toHaveLength(1);
+    expect(await listOfflineLibrary("server-a")).toEqual([]);
+    expect(await listOfflineLibrary("server-b")).toHaveLength(1);
+    expect(await getOfflineProject("server-a", "one")).toBeUndefined();
   });
 
   it("persists synced scope membership and library revision", async () => {
@@ -209,17 +219,90 @@ describe("offline project repository", () => {
     const migrated = await getOfflineProject("server-a", "legacy");
 
     expect(migrated?.manifest.schemaVersion).toBe(2);
+    expect(await listOfflineManifests("server-a")).toEqual([legacy.manifest]);
   });
 
-  it("preserves version-two project snapshots when upgrading to version three", async () => {
+  it.each([2, 3] as const)("indexes version %i snapshots without loading saved meshes in library queries", async (version) => {
     await deleteOfflineDatabase();
-    const legacy = snapshot("server-a", "v2-project", "2026-01-01T10:00:00Z");
-    await seedVersionTwo(legacy);
+    const legacy = snapshot("server-a", "saved", "2026-01-01T10:00:00Z");
+    legacy.viewerMesh = new Uint8Array([5, 6, 7]).buffer;
+    legacy.cover = new Blob(["cover"]);
+    legacy.photoThumbnails = [{ photoId: "photo", blob: new Blob(["photo"]) }];
+    await seedSnapshot(legacy, version);
 
     const manifests = await listOfflineManifests("server-a");
 
-    expect(manifests.map((item) => item.projectId)).toEqual(["v2-project"]);
-    expect((await getOfflineProject("server-a", "v2-project"))?.manifest.schemaVersion).toBe(2);
+    expect(manifests).toEqual([legacy.manifest]);
+    const [item] = await listOfflineLibrary("server-a");
+    expect(item.detail.id).toBe("saved");
+    expect(await item.cover?.text()).toBe("cover");
+    expect(item).not.toHaveProperty("viewerMesh");
+    expect(item).not.toHaveProperty("photoThumbnails");
+    expect(item).not.toHaveProperty("documentation");
+    expect(item.detail).not.toHaveProperty("assets");
+    expect((await getOfflineProject("server-a", "saved"))?.viewerMesh).toEqual(legacy.viewerMesh);
     expect(await listOfflineScopes("server-a")).toEqual([]);
+  });
+
+  it("keeps both indexes and the saved project in sync when replacing a download", async () => {
+    const project = snapshot("server-a", "one", "2026-01-01T10:00:00Z");
+    await storeOfflineProject(project);
+    project.manifest.displayName = project.detail.displayName = "Updated";
+    await storeOfflineProject(project);
+    expect(await listOfflineManifests("server-a")).toEqual([project.manifest]);
+    expect((await listOfflineLibrary("server-a"))[0].detail.displayName).toBe("Updated");
+    const broken = { ...project, manifest: { ...project.manifest, displayName: "Incomplete" }, invalid: () => {} };
+    await expect(storeOfflineProject(broken)).rejects.toThrow();
+    expect(await listOfflineManifests("server-a")).toEqual([project.manifest]);
+    expect((await listOfflineLibrary("server-a"))[0].manifest.displayName).toBe("Updated");
+    expect((await getOfflineProject("server-a", "one"))?.manifest).toEqual(project.manifest);
+  });
+});
+
+describe("refreshing offline content", () => {
+  const credential = { serverId: "nas", serverName: "NAS", baseUrl: "https://nas.example", deviceId: "phone", token: "token" };
+  const selection = { serverId: "nas", kind: "folder" as const, scopeId: "parts", label: "Parts", params: "folderId=parts" };
+
+  it("retries a failed selection at the same server revision", async () => {
+    servers.add("nas");
+    transport.requestJson.mockRejectedValueOnce(new Error("Server unavailable"));
+    await expect(syncOfflineScope(credential, selection, "7")).rejects.toThrow("Server unavailable");
+    expect((await listOfflineScopes("nas"))[0].libraryRevision).toBeUndefined();
+    const project = snapshot("nas", "wheel", "2026-03-02T10:00:00Z");
+    transport.requestJson.mockImplementation(async (_credential, path: string) => {
+      if (path.includes("folderId=parts")) return { items: [project.detail] };
+      return path.endsWith("/documentation") ? project.documentation : project.detail;
+    });
+    transport.requestBlob.mockResolvedValue(new Blob([]));
+    expect(await refreshOfflineLibrary(credential, "7")).toBe(true);
+    expect((await listOfflineScopes("nas"))[0]).toMatchObject({ libraryRevision: "7", error: undefined });
+    expect((await getOfflineProject("nas", "wheel"))?.detail).toEqual(project.detail);
+  });
+
+  it("refreshes individual downloads and keeps the previous copy after a failed request", async () => {
+    const original = snapshot("nas", "wheel", "2026-03-02T10:00:00Z");
+    await storeOfflineProject(original);
+    transport.requestJson.mockRejectedValueOnce(new Error("Disconnected")).mockResolvedValueOnce(original.documentation);
+    expect(await refreshOfflineLibrary(credential, "8")).toBe(false);
+    expect((await getOfflineProject("nas", "wheel"))?.detail).toEqual(original.detail);
+    const changed = { ...original.detail, notes: "Updated from laptop", revision: "9" };
+    transport.requestJson.mockResolvedValueOnce(changed).mockResolvedValueOnce({ ...original.documentation, revision: "9" });
+    transport.requestBlob.mockResolvedValue(new Blob([]));
+    expect(await refreshOfflineLibrary(credential, "9")).toBe(true);
+    expect((await getOfflineProject("nas", "wheel"))?.detail.notes).toBe(changed.notes);
+  });
+
+  it("does not restore copies when unpairing while a refresh is in flight", async () => {
+    const project = snapshot("nas", "wheel", "2026-03-02T10:00:00Z");
+    await storeOfflineProject(project);
+    let resolve!: (value: unknown) => void;
+    const pending = new Promise((done) => { resolve = done; });
+    transport.requestJson.mockClear().mockReturnValueOnce(pending).mockResolvedValueOnce(project.documentation);
+    const refresh = refreshOfflineLibrary(credential, "10");
+    await vi.waitFor(() => expect(transport.requestJson).toHaveBeenCalledTimes(2));
+    await clearOfflineProjects("nas");
+    resolve({ ...project.detail, revision: "10" });
+    await refresh;
+    expect(await listOfflineManifests("nas")).toEqual([]);
   });
 });

@@ -99,7 +99,6 @@ pub struct BackupCounts {
     pub models: i64,
     pub collections: i64,
     pub tags: i64,
-    pub web_sources: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -727,10 +726,6 @@ async fn snapshot_metadata(path: &Path) -> CommandResult<(i64, BackupCounts)> {
             .await
             .map_err(db_error)?,
         tags: sqlx::query_scalar("SELECT COUNT(*) FROM tags")
-            .fetch_one(&mut connection)
-            .await
-            .map_err(db_error)?,
-        web_sources: sqlx::query_scalar("SELECT COUNT(*) FROM web_sources")
             .fetch_one(&mut connection)
             .await
             .map_err(db_error)?,

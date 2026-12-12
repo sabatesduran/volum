@@ -36,20 +36,22 @@ export function DesktopPhotoRoom({ modelId, modelName, assetId, extension, revis
     revision={revision}
     resetSignal={options.resetSignal}
     capture={options.capture}
+    onStatus={options.onStatus}
     hideBuildPlate
     fitToFrame
     modelOrientation={options.orientation}
     interactionEnabled={options.interactionEnabled}
   />;
   const deliver = async ({ file }: PhotoRoomPreparedMedia) => {
-    if (!isTauri()) { browserDownload(file); return; }
+    if (!isTauri()) { browserDownload(file); return true; }
     const extension = file.name.split(".").pop() || (file.type === "video/mp4" ? "mp4" : "jpg");
     const path = await save({
       defaultPath: file.name,
       filters: [{ name: file.type === "video/mp4" ? "MP4 video" : "JPEG image", extensions: [extension] }],
     });
-    if (!path) return;
+    if (!path) return false;
     await writeFile(path, new Uint8Array(await file.arrayBuffer()));
+    return true;
   };
   const saveToProject = async (file: File, useAsCover: boolean) => {
     const path = await join(await appCacheDir(), file.name);

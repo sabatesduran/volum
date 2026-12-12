@@ -49,6 +49,7 @@ export interface UploadResult {
 
 export interface ProjectSummary {
   id: string;
+  storageMode?: "managed" | "linked";
   displayName: string;
   folderId: string;
   folderName: string;
@@ -126,16 +127,6 @@ export interface ProjectDetail extends ProjectSummary {
     source: string;
     costPerPieceMinor?: number;
     batchCostMinor?: number;
-  };
-  webSource?: {
-    provider: string;
-    canonicalUrl: string;
-    title: string;
-    creator?: string;
-    description?: string;
-    license?: string;
-    imageUrl?: string;
-    filamentGrams?: number;
   };
 }
 

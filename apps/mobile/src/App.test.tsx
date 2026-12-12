@@ -1,17 +1,20 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 const mocks = vi.hoisted(() => ({
   cancel: vi.fn(),
   clearCredential: vi.fn(),
   clearMediaCache: vi.fn(),
   clearOfflineProjects: vi.fn(),
+  refreshOfflineLibrary: vi.fn(),
   loadCredential: vi.fn(),
+  open: vi.fn(),
+  stageSelectedStl: vi.fn(),
   listOfflineManifests: vi.fn(),
-  listOfflineProjectSnapshots: vi.fn(),
+  listOfflineLibrary: vi.fn(),
   pairWithDesktop: vi.fn(),
   prepareCredentialStore: vi.fn(),
   requestJson: vi.fn(),
@@ -19,6 +22,13 @@ const mocks = vi.hoisted(() => ({
   saveCredential: vi.fn(),
   scan: vi.fn(),
   verifyServerIdentity: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: mocks.open }));
+vi.mock("./lib/localStl", () => ({
+  takeOpenedStls: async () => [],
+  stageSelectedStl: mocks.stageSelectedStl,
+  previewLocalStl: async () => { throw new Error("Preview unavailable"); },
 }));
 
 vi.mock("@tauri-apps/plugin-barcode-scanner", () => ({
@@ -37,8 +47,9 @@ vi.mock("./lib/credentials", () => ({
 
 vi.mock("./lib/offline", () => ({
   clearOfflineProjects: mocks.clearOfflineProjects,
+  refreshOfflineLibrary: mocks.refreshOfflineLibrary,
   listOfflineManifests: mocks.listOfflineManifests,
-  listOfflineProjectSnapshots: mocks.listOfflineProjectSnapshots,
+  listOfflineLibrary: mocks.listOfflineLibrary,
 }));
 
 vi.mock("./lib/mediaCache", () => ({
@@ -120,10 +131,13 @@ beforeEach(() => {
   mocks.cancel.mockReset().mockResolvedValue(undefined);
   mocks.clearCredential.mockReset().mockResolvedValue(undefined);
   mocks.clearMediaCache.mockReset().mockResolvedValue(undefined);
+  mocks.refreshOfflineLibrary.mockReset().mockResolvedValue(true);
   mocks.clearOfflineProjects.mockReset().mockResolvedValue(undefined);
   mocks.loadCredential.mockReset().mockResolvedValue(undefined);
+  mocks.open.mockReset().mockResolvedValue(null);
+  mocks.stageSelectedStl.mockReset();
   mocks.listOfflineManifests.mockReset().mockResolvedValue([]);
-  mocks.listOfflineProjectSnapshots.mockReset().mockResolvedValue([]);
+  mocks.listOfflineLibrary.mockReset().mockResolvedValue([]);
   mocks.pairWithDesktop.mockReset().mockResolvedValue(credential);
   mocks.prepareCredentialStore.mockReset().mockResolvedValue(undefined);
   mocks.requestJson.mockReset().mockRejectedValue(new Error("Unexpected Companion request"));
@@ -133,14 +147,27 @@ beforeEach(() => {
   mocks.verifyServerIdentity.mockReset().mockResolvedValue(credential.baseUrl);
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  focusManager.setFocused(undefined);
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe("mobile pairing", () => {
+  it("offers a working return action instead of a demo during local file pairing", () => {
+    const onCancel = vi.fn();
+    render(<PairingScreen onPaired={vi.fn()} onCancel={onCancel} />);
+    expect(screen.queryByRole("button", { name: "Explore the demo library" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Back to 3D preview" }));
+    expect(onCancel).toHaveBeenCalledOnce();
+  });
+
   it("connects a scanned Tailscale code without showing the review step", async () => {
     const onPaired = vi.fn();
     render(<PairingScreen onPaired={onPaired} onDemo={vi.fn()} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Scan desktop code" }));
+    fireEvent.click(screen.getByRole("button", { name: "Scan pairing code" }));
 
     await waitFor(() => expect(onPaired).toHaveBeenCalledWith(credential));
     expect(mocks.prepareCredentialStore).toHaveBeenCalledOnce();
@@ -153,7 +180,7 @@ describe("mobile pairing", () => {
     mocks.pairWithDesktop.mockRejectedValueOnce(new Error("Could not reach the Volum server through the selected network."));
     render(<PairingScreen onPaired={vi.fn()} onDemo={vi.fn()} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Scan desktop code" }));
+    fireEvent.click(screen.getByRole("button", { name: "Scan pairing code" }));
 
     expect(await screen.findByRole("button", { name: "Verify and connect" })).toBeTruthy();
     expect((screen.getByLabelText("Server address") as HTMLInputElement).value).toBe("http://100.81.102.15:43821");
@@ -175,7 +202,7 @@ describe("mobile pairing", () => {
     mocks.scan.mockResolvedValueOnce({ content: JSON.stringify(pairingPayload("private-http")) });
     render(<PairingScreen onPaired={vi.fn()} onDemo={vi.fn()} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Scan desktop code" }));
+    fireEvent.click(screen.getByRole("button", { name: "Scan pairing code" }));
 
     const connect = await screen.findByRole("button", { name: "Verify and connect" }) as HTMLButtonElement;
     expect(connect.disabled).toBe(true);
@@ -184,23 +211,99 @@ describe("mobile pairing", () => {
   });
 });
 
-function renderApp() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderApp(queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return render(<QueryClientProvider client={queryClient}><App /></QueryClientProvider>);
 }
 
+describe("local 3D files", () => {
+  async function browse() {
+    mocks.loadCredential.mockResolvedValueOnce(credential);
+    renderApp();
+    fireEvent.click(await screen.findByRole("button", { name: "Capture" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "3D file" }));
+    fireEvent.click(screen.getByRole("button", { name: "Browse 3D files" }));
+  }
+
+  it("keeps the picker and its error visible when opening a file fails", async () => {
+    let rejectOpen!: (reason: Error) => void;
+    const pending = new Promise<never>((_, reject) => { rejectOpen = reject; });
+    mocks.open.mockResolvedValueOnce("content://downloads/document/128");
+    mocks.stageSelectedStl.mockReturnValueOnce(pending);
+    await browse();
+    await waitFor(() => expect(mocks.stageSelectedStl).toHaveBeenCalledOnce());
+    rejectOpen(new Error("Unsupported file"));
+    expect(await screen.findByText("Unsupported file")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Browse 3D files" })).toBeTruthy();
+  });
+
+  it("keeps Android providers unfiltered when replacing the model", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Android");
+    mocks.open.mockResolvedValueOnce("content://downloads/document/128");
+    mocks.stageSelectedStl.mockResolvedValueOnce({
+      cachePath: "cache/model.obj", filename: "model.obj", extension: "obj", byteSize: 64,
+    });
+    await browse();
+    const buttons = await screen.findAllByRole("button", { name: "Replace 3D file" });
+    fireEvent.click(buttons[0]);
+    expect(mocks.open).toHaveBeenNthCalledWith(2, expect.objectContaining({ filters: undefined }));
+  });
+});
+
 describe("saved companion credentials", () => {
+  it("suspends identity retries while hidden and resumes without an online event", async () => {
+    mocks.loadCredential.mockResolvedValueOnce(credential);
+    mocks.verifyServerIdentity.mockRejectedValue(new Error("Server unavailable"));
+    mocks.listOfflineManifests.mockResolvedValue([manifest]);
+    mocks.listOfflineLibrary.mockResolvedValue([offlineSnapshot]);
+    focusManager.setFocused(false);
+    vi.useFakeTimers();
+    await act(async () => { renderApp(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(mocks.verifyServerIdentity).toHaveBeenCalledOnce();
+    await act(async () => { focusManager.setFocused(true); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(mocks.verifyServerIdentity).toHaveBeenCalledTimes(2);
+    await act(async () => { focusManager.setFocused(false); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(mocks.verifyServerIdentity).toHaveBeenCalledTimes(2);
+  });
+
   it("opens cached projects after an identity network failure", async () => {
     mocks.loadCredential.mockResolvedValueOnce(credential);
     mocks.verifyServerIdentity.mockRejectedValueOnce(new Error("Could not reach the Volum server through the selected network."));
     mocks.listOfflineManifests.mockResolvedValueOnce([manifest]);
-    mocks.listOfflineProjectSnapshots.mockResolvedValueOnce([offlineSnapshot]);
+    mocks.listOfflineLibrary.mockResolvedValueOnce([offlineSnapshot]);
 
     renderApp();
 
     expect(await screen.findByText("Cached project")).toBeTruthy();
-    expect(screen.getByText("Volum Desktop is unreachable. Showing offline copies.")).toBeTruthy();
+    expect(screen.getByText("The server is unreachable. Showing offline copies.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
+  it("switches to saved projects on a live disconnect and restores the server list after retry", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    mocks.loadCredential.mockResolvedValueOnce(credential);
+    mocks.listOfflineManifests.mockResolvedValue([manifest]);
+    mocks.listOfflineLibrary.mockResolvedValue([offlineSnapshot]);
+    let reachable = true;
+    mocks.requestJson.mockImplementation(async (_credential: Credential, path: string) => {
+      if (!reachable) throw new CompanionError("Offline", 0, "connection_failed");
+      if (path === "/api/v1/status") return { libraryRevision: "1", capabilities: { organizationWrites: true } };
+      if (path.startsWith("/api/v1/projects?")) return { total: 1, items: [{ ...offlineSnapshot.detail, displayName: "Server project" }] };
+      return [];
+    });
+    renderApp(client);
+    expect(await screen.findByText("Server project")).toBeTruthy();
+    expect(mocks.listOfflineLibrary).not.toHaveBeenCalled();
+    reachable = false;
+    await client.invalidateQueries({ queryKey: ["status"] });
+    expect(await screen.findByText("Cached project")).toBeTruthy();
+    expect(screen.queryByText("Server project")).toBeNull();
+    reachable = true;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Server project")).toBeTruthy();
+    expect(screen.queryByText("Cached project")).toBeNull();
   });
 
   it("keeps the identity error screen after a server identity mismatch", async () => {
@@ -222,7 +325,7 @@ describe("saved companion credentials", () => {
     renderApp();
 
     expect(await screen.findByText("Server identity could not be verified")).toBeTruthy();
-    expect(screen.queryByText("Volum Desktop is unreachable. Showing offline copies.")).toBeNull();
+    expect(screen.queryByText("The server is unreachable. Showing offline copies.")).toBeNull();
   });
 
   it("clears a revoked device and returns to pairing", async () => {
@@ -235,10 +338,10 @@ describe("saved companion credentials", () => {
 
     renderApp();
 
-    expect(await screen.findByText("This device is no longer paired with Volum Desktop")).toBeTruthy();
+    expect(await screen.findByText("This device is no longer paired with the server")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Pair again" }));
 
-    expect(await screen.findByRole("button", { name: "Scan desktop code" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Scan pairing code" })).toBeTruthy();
     expect(mocks.clearOfflineProjects).toHaveBeenCalledWith(credential.serverId);
     expect(mocks.clearMediaCache).toHaveBeenCalledWith(credential.serverId);
     expect(mocks.clearCredential).toHaveBeenCalledOnce();

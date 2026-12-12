@@ -11,7 +11,8 @@
   <p>
     <a href="https://volum.didac.dev/">Website</a> ·
     <a href="https://volum.didac.dev/docs/">Documentation</a> ·
-    <a href="https://github.com/sabatesduran/volum/releases/latest">Download</a> ·
+    <a href="https://volum.didac.dev/#download">Download</a> ·
+    <a href="CHANGELOG.md">Changelog</a> ·
     <a href="CONTRIBUTING.md">Contribute</a>
   </p>
 </div>
@@ -23,7 +24,13 @@ Volum is a local-first library for STL, 3MF, OBJ, STEP, and STP projects. It ind
 Start with the Desktop app on one computer. When you need more, the same library can be shared with trusted devices from Desktop or moved to an always-on `volumd` server.
 
 > [!NOTE]
-> Volum Companion and the dedicated server are in early access. Desktop remains the normal starting point; test server workflows with a non-critical library and keep independent backups.
+> Volum Companion and the dedicated server are in early access. Test server workflows with a non-critical library and keep independent backups.
+
+## Upgrading to 0.4.0
+
+Back up the library database, original models and photos before opening the new version. On a NAS, back up both `/config` and `/library`. Update the host before paired clients.
+
+Volum 0.4.0 retires imports from MakerWorld and Printables. Your existing files stay in the library. Source filters become tags and saved weights remain editable. See the [release notes](CHANGELOG.md) and [server recovery guide](https://volum.didac.dev/docs/server/update-and-recover) before upgrading.
 
 ## Why Volum
 
@@ -32,7 +39,7 @@ Start with the Desktop app on one computer. When you need more, the same library
 - **Find anything quickly.** Search, filters, folders, favorites, collections, saved searches, recents, and duplicate detection scale to large libraries.
 - **Document the whole build.** Store photos, materials, custom fields, bills of materials, assembly steps, notes, and cost estimates beside each project.
 - **Stay local and private.** The apps work without an account, required network connection, hosted relay, or application analytics.
-- **Add devices on your terms.** Pair another Desktop or the mobile companion over Tailscale, a trusted private network, or HTTPS.
+- **Add devices on your terms.** Pair another Desktop or the mobile companion over built-in or system Tailscale, Cloudflare Tunnel, a trusted LAN, a VPN or another HTTPS route. [Choose a connection](https://volum.didac.dev/docs/companion/networking).
 
 ## Choose how to run Volum
 
@@ -51,7 +58,7 @@ The **canonical library** owns the database, organization, and authoritative pro
 
 ## Get Volum
 
-Download the [latest Desktop release](https://github.com/sabatesduran/volum/releases/latest):
+Choose your platform on the [download page](https://volum.didac.dev/#download). [GitHub Releases](https://github.com/sabatesduran/volum/releases/latest) also lists the installers, update signatures and available checksums.
 
 - **macOS:** universal, signed, and notarized DMG for Apple silicon and Intel Macs
 - **Windows:** native x64 and ARM64 installers
@@ -59,13 +66,7 @@ Download the [latest Desktop release](https://github.com/sabatesduran/volum/rele
 
 Volum does not require an account or activation key. Follow the [Desktop installation guide](https://volum.didac.dev/docs/getting-started/install-desktop), then [create your first library](https://volum.didac.dev/docs/getting-started/first-library).
 
-Volum Companion for iPhone, iPad, and Android is currently distributed as a beta or built from source. Each GitHub release includes a signed Android APK for sideloading; iPhone and iPad users can [join the public beta through TestFlight](https://testflight.apple.com/join/Vcet13mC). See the [mobile overview](https://volum.didac.dev/docs/companion/overview) for availability and requirements.
-
-To enable signed Android release APKs, configure the GitHub Actions secrets `ANDROID_KEYSTORE_BASE64` (base64-encoded keystore), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`. Generate a release keystore with:
-
-```sh
-keytool -genkeypair -v -keystore volum-release.jks -alias volum -keyalg RSA -keysize 4096 -validity 10000
-```
+For Volum Companion, [download the signed Android ARM64 APK](https://volum.didac.dev/#mobile-download) or [join the iPhone and iPad beta through TestFlight](https://testflight.apple.com/join/Vcet13mC). TestFlight builds have a separate release schedule. See the [mobile installation guide](https://volum.didac.dev/docs/companion/install) for requirements.
 
 ## Self-host with `volumd`
 
@@ -74,7 +75,8 @@ keytool -genkeypair -v -keystore volum-release.jks -alias volum -keyalg RSA -key
 For a development or early-access deployment:
 
 ```bash
-export VOLUM_PUBLIC_URL=http://volum-nas.your-tailnet.ts.net:43821
+# Replace the example with your NAS tailnet address.
+export VOLUM_PUBLIC_URL=http://100.64.0.10:43821
 read -rsp "Volum administrator password: " VOLUM_ADMIN_PASSWORD
 export VOLUM_ADMIN_PASSWORD
 docker compose up -d --build
@@ -114,6 +116,8 @@ Desktop calls `volum-server` directly in local mode. In remote mode, Desktop, mo
 
 | Path | Responsibility |
 | --- | --- |
+| `crates/volum-transport/` | Shared native HTTP clients, private DNS checks and origin validation |
+| `crates/volum-mesh/` | Shared OBJ triangulation and 3MF assembly parsing for mobile previews, Desktop, and the server |
 | `crates/volum-server/` | Transport-neutral indexing, storage, migrations, geometry, and Axum services |
 | `packages/companion-api/` | OpenAPI contract, generated types, normalized errors, and injected client transport |
 | `packages/design/` | Semantic design tokens, dark mode, reduced motion, and portable CSS primitives |

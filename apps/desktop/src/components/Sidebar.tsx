@@ -1,9 +1,9 @@
 import {
-  Clock3, Copy, FolderTree, Globe2, Heart, LayoutGrid, LibraryBig, Plus, Settings2,
+  ChevronLeft, ChevronRight, Clock3, Copy, FolderTree, Heart, LayoutGrid, LibraryBig, Plus, Settings2,
   Wrench, Gift, Sparkles, Box, Search, Trash2, type LucideIcon
 } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, backendMode } from "../lib/tauri/api";
+import { api } from "../lib/tauri/api";
 import { useAppStore } from "../app/store";
 import { Brand } from "./Brand";
 import type { ViewId } from "../types";
@@ -14,23 +14,31 @@ const mainItems: Array<[ViewId, string, LucideIcon]> = [
   ["library", "Library", LibraryBig],
   ["recent", "Recent", Clock3],
   ["favorites", "Favorites", Heart],
-  ["duplicates", "Duplicates", Copy],
-  ["web", "Web imports", Globe2]
+  ["duplicates", "Duplicates", Copy]
 ];
 
 const symbols: Record<string, LucideIcon> = { wrench: Wrench, gift: Gift, sparkles: Sparkles, box: Box };
 
 export function Sidebar({ onNewCollection }: { onNewCollection: () => void }) {
-  const { view, selectView, selectCollection, selectSavedSearch, selectedCollectionId, selectedSavedSearchId, sidebarCollapsed } = useAppStore(useShallow((state) => ({ view: state.view, selectView: state.selectView, selectCollection: state.selectCollection, selectSavedSearch: state.selectSavedSearch, selectedCollectionId: state.selectedCollectionId, selectedSavedSearchId: state.selectedSavedSearchId, sidebarCollapsed: state.sidebarCollapsed })));
+  const { view, selectView, selectCollection, selectSavedSearch, selectedCollectionId, selectedSavedSearchId, sidebarCollapsed, toggleSidebar } = useAppStore(useShallow((state) => ({
+    view: state.view,
+    selectView: state.selectView,
+    selectCollection: state.selectCollection,
+    selectSavedSearch: state.selectSavedSearch,
+    selectedCollectionId: state.selectedCollectionId,
+    selectedSavedSearchId: state.selectedSavedSearchId,
+    sidebarCollapsed: state.sidebarCollapsed,
+    toggleSidebar: state.toggleSidebar
+  })));
+  const toggleLabel = sidebarCollapsed ? t("Expand sidebar") : t("Collapse sidebar");
   const queryClient = useQueryClient();
   const { data: collections = [] } = useQuery({ queryKey: ["collections"], queryFn: api.collections });
   const { data: duplicateStats } = useQuery({ queryKey: ["duplicate-stats"], queryFn: api.duplicateStats });
-  const { data: webSources = [] } = useQuery({ queryKey: ["web-sources"], queryFn: api.webSources });
   const { data: savedSearches = [] } = useQuery({ queryKey: ["saved-searches"], queryFn: api.savedSearches });
   const item = (id: ViewId, label: string, Icon: LucideIcon, count?: number) => (
     <button
       className={`sidebar__item ${view === id && !selectedCollectionId ? "is-active" : ""}`}
-      onClick={() => selectView(id)} title={sidebarCollapsed ? t(label) : undefined}
+      onClick={() => selectView(id)} title={t(label)}
     >
       <Icon size={18} strokeWidth={1.8} />
       {!sidebarCollapsed && <span>{t(label)}</span>}
@@ -41,9 +49,20 @@ export function Sidebar({ onNewCollection }: { onNewCollection: () => void }) {
   return (
     <aside className={`sidebar ${sidebarCollapsed ? "sidebar--collapsed" : ""}`}>
       <div className="sidebar__brand"><Brand compact={sidebarCollapsed} /></div>
-      <nav className="sidebar__nav" aria-label={t("Main navigation")}>
+      <button
+        type="button"
+        className="sidebar__toggle"
+        onClick={toggleSidebar}
+        aria-label={toggleLabel}
+        title={toggleLabel}
+        aria-expanded={!sidebarCollapsed}
+        aria-controls="sidebar-nav"
+      >
+        {sidebarCollapsed ? <ChevronRight size={15} /> : <ChevronLeft size={15} />}
+      </button>
+      <nav id="sidebar-nav" className="sidebar__nav" aria-label={t("Main navigation")}>
         <div className="sidebar__group">
-          {mainItems.filter(([id]) => id !== "web" || backendMode() !== "remote").map(([id, label, Icon]) => <div key={id}>{item(id, label, Icon, id === "duplicates" ? duplicateStats?.groups : id === "web" ? webSources.length : undefined)}</div>)}
+          {mainItems.map(([id, label, Icon]) => <div key={id}>{item(id, label, Icon, id === "duplicates" ? duplicateStats?.groups : undefined)}</div>)}
         </div>
         <div className="sidebar__group">
           {item("folders", "Folders", FolderTree)}

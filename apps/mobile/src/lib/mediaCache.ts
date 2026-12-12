@@ -1,5 +1,5 @@
 import type { Credential } from "../types";
-import { lruRemovals } from "@volum/shared/cache";
+import { lruRemovals, PromiseCache } from "@volum/shared/cache";
 import { isConnectionError, requestMediaResponse, type MediaResponse } from "./transport";
 
 const DATABASE_NAME = "volum-companion-media-cache";
@@ -25,12 +25,13 @@ interface CachedMediaEntry {
 interface CachedMediaMeta {
   key: string;
   serverId: string;
+  etag?: string;
   byteSize: number;
   lastAccessedAt: number;
 }
 
 function entryMeta(entry: CachedMediaEntry, lastAccessedAt = entry.lastAccessedAt): CachedMediaMeta {
-  return { key: entry.key, serverId: entry.serverId, byteSize: entry.byteSize, lastAccessedAt };
+  return { key: entry.key, serverId: entry.serverId, etag: entry.etag, byteSize: entry.byteSize, lastAccessedAt };
 }
 
 export type MediaFetcher = (
@@ -39,7 +40,16 @@ export type MediaFetcher = (
   ifNoneMatch?: string,
 ) => Promise<MediaResponse>;
 
-const inFlight = new Map<string, Promise<Blob>>();
+interface MediaData {
+  bytes: ArrayBuffer;
+  contentType: string;
+}
+
+const inFlight = new Map<string, Promise<MediaData>>();
+const viewerPayloads = new PromiseCache<ArrayBuffer>(3, {
+  maximumBytes: 32 * 1024 * 1024,
+  byteSize: (buffer) => buffer.byteLength,
+});
 const cacheGenerations = new Map<string, number>();
 const mutationQueues = new Map<string, Promise<void>>();
 
@@ -127,11 +137,15 @@ async function putCachedMedia(entry: CachedMediaEntry, generation: number) {
 }
 
 async function touchCachedMedia(entry: CachedMediaEntry, generation: number) {
-  await queueCacheMutation(entry.serverId, generation, async () => {
-    const current = await getCachedMedia(entry.serverId, entry.path);
-    if (!current || current.etag !== entry.etag) return;
-    await transaction<void>("readwrite", (_media, meta) => { meta.put(entryMeta(current, Date.now())); });
-  });
+  await queueCacheMutation(entry.serverId, generation, () =>
+    transaction<void>("readwrite", (_media, meta) => {
+      const request = meta.get(entry.key);
+      request.onsuccess = () => {
+        const current = request.result as CachedMediaMeta | undefined;
+        if (!current || (current.etag != null && current.etag !== entry.etag)) return;
+        meta.put({ ...current, lastAccessedAt: Date.now() });
+      };
+    }));
 }
 
 async function deleteEntries(keys: string[]) {
@@ -150,28 +164,28 @@ export async function pruneMediaCache(
 ) {
   const entries = await allCachedMeta();
   const removedEntries = lruRemovals(entries, maximumBytes, maximumEntries);
-  const removals = removedEntries.map((entry) => entry.key);
   const removedBytes = removedEntries.reduce((total, entry) => total + entry.byteSize, 0);
   const byteSize = entries.reduce((total, entry) => total + entry.byteSize, 0) - removedBytes;
-  const count = entries.length - removals.length;
+  const count = entries.length - removedEntries.length;
   const grouped = new Map<string, string[]>();
-  for (const key of removals) {
-    const entry = entries.find((candidate) => candidate.key === key);
-    if (entry) grouped.set(entry.serverId, [...(grouped.get(entry.serverId) ?? []), key]);
+  for (const { serverId, key } of removedEntries) {
+    const keys = grouped.get(serverId);
+    if (keys) keys.push(key);
+    else grouped.set(serverId, [key]);
   }
   await Promise.all([...grouped].map(([serverId, keys]) =>
     queueCacheMutation(serverId, cacheGeneration(serverId), () => deleteEntries(keys))
   ));
-  return { byteSize, count, removed: removals.length };
+  return { byteSize, count, removed: removedEntries.length };
 }
 
-function isConnectionFailure(reason: unknown) {
-  return isConnectionError(reason);
+function mediaBlob({ bytes, contentType }: MediaData) {
+  return new Blob([bytes], { type: contentType });
 }
 
-async function cachedEntryBlob(entry: CachedMediaEntry, fallbackContentType: string, generation: number) {
+async function cachedEntryData(entry: CachedMediaEntry, fallbackContentType: string, generation: number): Promise<MediaData> {
   if (entry.bytes instanceof ArrayBuffer) {
-    return new Blob([entry.bytes], { type: entry.contentType || fallbackContentType });
+    return { bytes: entry.bytes, contentType: entry.contentType || fallbackContentType };
   }
   if (entry.blob instanceof Blob) {
     const bytes = await entry.blob.arrayBuffer();
@@ -186,13 +200,13 @@ async function cachedEntryBlob(entry: CachedMediaEntry, fallbackContentType: str
         lastAccessedAt: Date.now(),
       });
     }).catch(() => undefined);
-    return new Blob([bytes], { type: entry.contentType || entry.blob.type || fallbackContentType });
+    return { bytes, contentType: entry.contentType || entry.blob.type || fallbackContentType };
   }
   throw new Error("Cached media is unreadable.");
 }
 
 function responseEntry(credential: Credential, path: string, response: MediaResponse, fallbackContentType: string): CachedMediaEntry {
-  const bytes = response.bytes.slice(0);
+  const bytes = response.bytes;
   return {
     key: cacheKey(credential.serverId, path),
     serverId: credential.serverId,
@@ -210,17 +224,17 @@ async function loadCachedMedia(
   path: string,
   fallbackContentType: string,
   fetcher: MediaFetcher,
+  previous?: { cached?: CachedMediaEntry; generation: number },
 ) {
-  const generation = cacheGeneration(credential.serverId);
-  const cached = await getCachedMedia(credential.serverId, path).catch(() => undefined);
+  const generation = previous?.generation ?? cacheGeneration(credential.serverId);
+  const cached = previous ? previous.cached : await getCachedMedia(credential.serverId, path).catch(() => undefined);
   try {
     const response = await fetcher(credential, path, cached?.etag);
     if (response.status === 304) {
       if (!cached) throw new Error("Volum Desktop returned an invalid cached media response.");
       await touchCachedMedia(cached, generation).catch(() => undefined);
-      return cachedEntryBlob(cached, fallbackContentType, generation);
+      return cachedEntryData(cached, fallbackContentType, generation);
     }
-    const blob = new Blob([response.bytes], { type: response.contentType || fallbackContentType });
     if (response.etag) {
       const entry = responseEntry(credential, path, response, fallbackContentType);
       try {
@@ -230,14 +244,33 @@ async function loadCachedMedia(
         // The transient cache is opportunistic and must never block media rendering.
       }
     }
-    return blob;
+    return { bytes: response.bytes, contentType: response.contentType || fallbackContentType };
   } catch (reason) {
-    if (cached && isConnectionFailure(reason)) {
+    if (cached && isConnectionError(reason)) {
       await touchCachedMedia(cached, generation).catch(() => undefined);
-      return cachedEntryBlob(cached, fallbackContentType, generation);
+      return cachedEntryData(cached, fallbackContentType, generation);
     }
     throw reason;
   }
+}
+
+function requestCachedData(
+  credential: Credential,
+  path: string,
+  fallbackContentType = "application/octet-stream",
+  fetcher: MediaFetcher = requestMediaResponse,
+  previous?: { cached?: CachedMediaEntry; generation: number },
+) {
+  const key = cacheKey(credential.serverId, path);
+  const active = inFlight.get(key);
+  if (active) return active;
+  let request: Promise<MediaData>;
+  request = loadCachedMedia(credential, path, fallbackContentType, fetcher, previous)
+    .finally(() => {
+      if (inFlight.get(key) === request) inFlight.delete(key);
+    });
+  inFlight.set(key, request);
+  return request;
 }
 
 export function requestCachedBlob(
@@ -246,16 +279,7 @@ export function requestCachedBlob(
   fallbackContentType = "application/octet-stream",
   fetcher: MediaFetcher = requestMediaResponse,
 ) {
-  const key = cacheKey(credential.serverId, path);
-  const active = inFlight.get(key);
-  if (active) return active;
-  let request: Promise<Blob>;
-  request = loadCachedMedia(credential, path, fallbackContentType, fetcher)
-    .finally(() => {
-      if (inFlight.get(key) === request) inFlight.delete(key);
-    });
-  inFlight.set(key, request);
-  return request;
+  return requestCachedData(credential, path, fallbackContentType, fetcher).then(mediaBlob);
 }
 
 export async function requestCachedMedia(
@@ -268,8 +292,8 @@ export async function requestCachedMedia(
   const cached = await getCachedMedia(credential.serverId, path).catch(() => undefined);
   if (cached) {
     try {
-      const blob = await cachedEntryBlob(cached, fallbackContentType, generation);
-      void requestCachedBlob(credential, path, fallbackContentType, fetcher).catch(() => undefined);
+      const blob = mediaBlob(await cachedEntryData(cached, fallbackContentType, generation));
+      void requestCachedData(credential, path, fallbackContentType, fetcher, { cached, generation }).catch(() => undefined);
       return URL.createObjectURL(blob);
     } catch {
       await queueCacheMutation(credential.serverId, generation, async () => {
@@ -278,7 +302,8 @@ export async function requestCachedMedia(
       }).catch(() => undefined);
     }
   }
-  return URL.createObjectURL(await requestCachedBlob(credential, path, fallbackContentType, fetcher));
+  const data = await requestCachedData(credential, path, fallbackContentType, fetcher, { generation });
+  return URL.createObjectURL(mediaBlob(data));
 }
 
 export async function requestFreshMedia(
@@ -303,13 +328,18 @@ export async function requestFreshMedia(
   return URL.createObjectURL(new Blob([response.bytes], { type: entry.contentType }));
 }
 
-export async function requestCachedBinary(credential: Credential, path: string) {
-  return (await requestCachedBlob(credential, path)).arrayBuffer();
+export function requestCachedBinary(credential: Credential, path: string, revision: string, fetcher: MediaFetcher = requestMediaResponse) {
+  const key = `${cacheKey(credential.serverId, path)}:${revision}`;
+  return viewerPayloads.get(key, async () => {
+    const data = await loadCachedMedia(credential, path, "application/octet-stream", fetcher);
+    return data.bytes;
+  });
 }
 
 export async function clearMediaCache(serverId: string) {
   cacheGenerations.set(serverId, cacheGeneration(serverId) + 1);
   const prefix = `${serverId}:`;
+  viewerPayloads.clear(prefix);
   for (const key of inFlight.keys()) {
     if (key.startsWith(prefix)) inFlight.delete(key);
   }

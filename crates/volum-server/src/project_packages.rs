@@ -43,8 +43,6 @@ struct ProjectPackageManifest {
     bom_items: Vec<ProjectBomItem>,
     assembly_steps: Vec<AssemblyStep>,
     tags: Vec<PackageTag>,
-    #[serde(default)]
-    web_sources: Vec<PackageWebSource>,
     estimate: Option<PackageEstimate>,
 }
 
@@ -89,20 +87,6 @@ struct PackagePhoto {
 struct PackageTag {
     name: String,
     color: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PackageWebSource {
-    provider: String,
-    remote_id: Option<String>,
-    canonical_url: String,
-    title: String,
-    creator: Option<String>,
-    description: Option<String>,
-    license: Option<String>,
-    image_url: Option<String>,
-    filament_grams: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -725,7 +709,6 @@ async fn build_package(
             color: row.get("color"),
         })
         .collect();
-    let web_sources = package_web_sources(model_id, &state.pool).await?;
     let estimate = package_estimate(model_id, &state.pool).await?;
     let manifest = ProjectPackageManifest {
         format: PACKAGE_FORMAT.into(),
@@ -746,7 +729,6 @@ async fn build_package(
         bom_items: documentation.bom_items,
         assembly_steps: documentation.assembly_steps,
         tags,
-        web_sources,
         estimate,
     };
     validate_manifest(&manifest)?;
@@ -1044,7 +1026,6 @@ fn validate_manifest(manifest: &ProjectPackageManifest) -> CommandResult<()> {
         || manifest.bom_items.len() > 2_000
         || manifest.assembly_steps.len() > 1_000
         || manifest.tags.len() > 500
-        || manifest.web_sources.len() > 100
     {
         return Err("The project package contains too much documentation".into());
     }
@@ -1134,34 +1115,6 @@ fn validate_manifest(manifest: &ProjectPackageManifest) -> CommandResult<()> {
             return Err("The project package contains an invalid assembly step".into());
         }
     }
-    for source in &manifest.web_sources {
-        if !matches!(source.provider.as_str(), "makerworld" | "printables")
-            || !valid_https_url(&source.canonical_url)
-            || source.title.trim().is_empty()
-            || source.title.chars().count() > 500
-            || source
-                .creator
-                .as_deref()
-                .is_some_and(|value| value.chars().count() > 200)
-            || source
-                .description
-                .as_deref()
-                .is_some_and(|value| value.chars().count() > 4_000)
-            || source
-                .license
-                .as_deref()
-                .is_some_and(|value| value.chars().count() > 200)
-            || source
-                .image_url
-                .as_deref()
-                .is_some_and(|value| !valid_https_url(value))
-            || source
-                .filament_grams
-                .is_some_and(|value| !value.is_finite() || value <= 0.0)
-        {
-            return Err("The project package contains invalid web-source metadata".into());
-        }
-    }
     if let Some(estimate) = &manifest.estimate {
         if !estimate.plastic_g.is_finite()
             || estimate.plastic_g <= 0.0
@@ -1235,12 +1188,6 @@ fn valid_http_url(value: &str) -> bool {
     reqwest::Url::parse(value)
         .ok()
         .is_some_and(|url| matches!(url.scheme(), "http" | "https"))
-}
-
-fn valid_https_url(value: &str) -> bool {
-    reqwest::Url::parse(value)
-        .ok()
-        .is_some_and(|url| url.scheme() == "https")
 }
 
 fn extract_package_payloads(
@@ -1583,7 +1530,6 @@ async fn apply_imported_documentation(
             }
         }
     }
-    import_web_sources(&manifest.web_sources, project_id, &state.pool).await?;
     import_estimate(
         manifest.estimate.as_ref(),
         project_id,
@@ -1693,32 +1639,6 @@ async fn preview_for_manifest(
     })
 }
 
-async fn package_web_sources(
-    model_id: &str,
-    pool: &sqlx::SqlitePool,
-) -> CommandResult<Vec<PackageWebSource>> {
-    let rows = sqlx::query("SELECT provider, remote_id, canonical_url, title, creator, description, license, image_url, filament_grams FROM web_sources ws WHERE ws.model_id = ? OR EXISTS (SELECT 1 FROM assets a JOIN model_assets ma ON ma.asset_id = a.id WHERE ma.model_id = ? AND a.root_id = ws.root_id AND a.relative_path = ws.relative_path) ORDER BY updated_at DESC")
-        .bind(model_id)
-        .bind(model_id)
-        .fetch_all(pool)
-        .await
-        .map_err(db_error)?;
-    Ok(rows
-        .into_iter()
-        .map(|row| PackageWebSource {
-            provider: row.get("provider"),
-            remote_id: row.get("remote_id"),
-            canonical_url: row.get("canonical_url"),
-            title: row.get("title"),
-            creator: row.get("creator"),
-            description: row.get("description"),
-            license: row.get("license"),
-            image_url: row.get("image_url"),
-            filament_grams: row.get("filament_grams"),
-        })
-        .collect())
-}
-
 async fn package_estimate(
     model_id: &str,
     pool: &sqlx::SqlitePool,
@@ -1746,42 +1666,6 @@ async fn package_estimate(
                 density: row.get("density"),
             }),
     }))
-}
-
-async fn import_web_sources(
-    sources: &[PackageWebSource],
-    project_id: &str,
-    pool: &sqlx::SqlitePool,
-) -> CommandResult<()> {
-    for source in sources {
-        if !matches!(source.provider.as_str(), "makerworld" | "printables")
-            || reqwest::Url::parse(&source.canonical_url)
-                .ok()
-                .is_none_or(|url| url.scheme() != "https")
-        {
-            continue;
-        }
-        let timestamp = now();
-        sqlx::query("INSERT INTO web_sources (id, provider, remote_id, canonical_url, title, creator, description, license, image_url, filament_grams, status, model_id, fetched_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'imported', ?, ?, ?, ?)")
-            .bind(Uuid::new_v4().to_string())
-            .bind(&source.provider)
-            .bind(&source.remote_id)
-            .bind(&source.canonical_url)
-            .bind(source.title.chars().take(500).collect::<String>())
-            .bind(&source.creator)
-            .bind(&source.description)
-            .bind(&source.license)
-            .bind(&source.image_url)
-            .bind(source.filament_grams)
-            .bind(project_id)
-            .bind(&timestamp)
-            .bind(&timestamp)
-            .bind(&timestamp)
-            .execute(pool)
-            .await
-            .map_err(db_error)?;
-    }
-    Ok(())
 }
 
 async fn import_estimate(
@@ -1855,7 +1739,7 @@ async fn import_estimate(
         .bind(material_id)
         .bind(estimate.plastic_g)
         .bind(estimate.quantity)
-        .bind(if ["file", "web", "volume", "manual"].contains(&estimate.source.as_str()) { estimate.source.as_str() } else { "manual" })
+        .bind(if crate::domain::valid_estimate_source(&estimate.source) { estimate.source.as_str() } else { "manual" })
         .bind(now())
         .bind(now())
         .execute(pool)
@@ -2166,7 +2050,6 @@ mod tests {
             bom_items: Vec::new(),
             assembly_steps: Vec::new(),
             tags: Vec::new(),
-            web_sources: Vec::new(),
             estimate: None,
         }
     }
@@ -2181,6 +2064,17 @@ mod tests {
         assert!(!safe_archive_path("../model.stl"));
         assert!(!safe_archive_path("/model.stl"));
         assert!(!safe_archive_path("assets\\model.stl"));
+    }
+
+    #[test]
+    fn legacy_package_extras_do_not_prevent_import_or_leak_into_new_exports() {
+        let mut legacy = serde_json::to_value(sample_manifest("0".repeat(64), 100)).unwrap();
+        legacy["webSources"] = serde_json::json!([{"canonicalUrl":"https://example.org/a"}]);
+        let decoded: ProjectPackageManifest = serde_json::from_value(legacy).unwrap();
+        assert_eq!(decoded.files[0].filename, "fixture.stl");
+        assert_eq!(decoded.project.notes, "Round trip");
+        let exported = serde_json::to_value(decoded).unwrap();
+        assert!(exported.get("webSources").is_none());
     }
 
     #[test]

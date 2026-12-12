@@ -18,7 +18,6 @@
     "fs:allow-appcache-read-recursive",
     "fs:allow-appcache-write-recursive",
     "fs:allow-remove",
-    "opener:allow-open-url",
     "notification:default",
     "stronghold:allow-initialize",
     "stronghold:allow-load-client",

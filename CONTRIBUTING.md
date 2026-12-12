@@ -32,3 +32,18 @@ Rust work uses the root workspace. Run `make volumd-check` for the no-GUI daemon
 User and operator documentation lives under `apps/website/docs/` and is built with VitePress at `/docs/`. Internal implementation plans remain under `docs/plans/`. Run the public site locally with `make website-docs-dev`. Keep commands copyable, mark early-access behavior clearly, and update the relevant guide whenever a user-facing workflow changes.
 
 Use conventional, descriptive commits. Include platform details and reproduction steps for filesystem bugs.
+
+## Preparing a release
+
+1. Update the version manifests and lockfiles, increment the iOS build number and add the release to [CHANGELOG.md](CHANGELOG.md). The public changelog and the GitHub release notes both use this file.
+2. Run `make check`, `npm --prefix apps/website test` and `npm --prefix apps/mobile run test:visual`. Verify the proposed tag and preview the notes from the repository root.
+
+   ```sh
+   version=$(node -p 'require("./package.json").version')
+   node scripts/check-release-version.mjs --tag "v$version"
+   node scripts/release-notes.mjs "$version"
+   ```
+
+3. Pushing a version tag starts the [Release workflow](.github/workflows/release.yml). Wait for the desktop installers, updater manifest, Android APK, Arch packages and server image. Verify the downloads before [rebuilding the website](apps/website/README.md#release-downloads). TestFlight distribution is separate.
+
+For Android updates, reuse the existing signing key. The workflow reads `ANDROID_KEYSTORE_BASE64` (the base64-encoded keystore), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` from GitHub Actions secrets. Only generate a new keystore for a new distribution. Keep it outside the repository and back it up securely.

@@ -40,7 +40,7 @@ On the NAS:
 On the current canonical Desktop:
 
 1. Open **Settings → Advanced**.
-2. Under **Library hosting**, select **Move this library to a NAS**.
+2. Under **Library hosting**, choose **Review…** next to **Move this library to a NAS**. This opens a summary before any transfer begins.
 3. Review project, file, photo, and byte counts.
 4. Resolve or explicitly accept any missing linked originals.
 5. Paste the NAS transfer data.
@@ -56,7 +56,7 @@ The migration keeps stable project and asset identities and transfers:
 - names, notes, favorites, tags, and collections;
 - project photos and covers;
 - custom fields, BOM items, and assembly documentation;
-- materials, estimates, saved searches, and web-source records;
+- materials, estimates, and saved searches;
 - Trash metadata and available trashed originals.
 
 Derived thumbnails and viewer meshes are not authoritative. The NAS can regenerate them after activation.
@@ -101,7 +101,7 @@ Configure a [managed mirror](./managed-mirror) if the Desktop should keep verifi
 
 ## Resume an interrupted migration
 
-Return to **Settings → Advanced → Library hosting**, open **Move this library to a NAS**, and select **Resume migration**. Volum reuses the saved job identity and the offsets reported by the NAS.
+Return to **Settings → Advanced → Library hosting**, choose **Review…** next to **Resume interrupted NAS migration**, then select **Resume migration**. Volum reuses the saved job identity and the offsets reported by the NAS.
 
 Do not create a new NAS library or edit the staged directories while a job is resumable.
 

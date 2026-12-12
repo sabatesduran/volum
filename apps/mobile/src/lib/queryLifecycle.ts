@@ -1,7 +1,10 @@
 import { focusManager, onlineManager, type QueryClient } from "@tanstack/react-query";
 
 export function installQueryLifecycle(queryClient: QueryClient) {
-  const updateOnline = () => onlineManager.setOnline(navigator.onLine);
+  const updateOnline = () => {
+    onlineManager.setOnline(navigator.onLine);
+    void queryClient.invalidateQueries({ queryKey: ["status"] });
+  };
   const updateFocus = () => {
     const focused = document.visibilityState === "visible";
     focusManager.setFocused(focused);

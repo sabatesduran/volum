@@ -864,19 +864,6 @@
         }
       }
     },
-    "/api/v1/web-sources": {
-      "get": {
-        "operationId": "getWebSources",
-        "responses": {
-          "200": {
-            "description": "Successful response"
-          },
-          "401": {
-            "description": "Authentication required"
-          }
-        }
-      }
-    },
     "/api/v1/web/bootstrap": {
       "get": {
         "operationId": "webBootstrap",

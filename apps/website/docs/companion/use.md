@@ -20,7 +20,7 @@ A project can include:
 - original and printable file records;
 - generated previews and a touch 3D view;
 - 3MF plate and profile information;
-- project photos and source attribution;
+- project photos;
 - tags, collections, notes, and custom fields;
 - bills of materials and assembly steps;
 - material and cost information exposed by the server.

@@ -7,11 +7,11 @@ mod companion_commands;
 mod credentials;
 mod library_migration;
 mod menu_bar;
+mod nurb;
 mod project_docs_commands;
 mod project_packages;
 mod project_storage;
 mod remote;
-mod web_sources;
 use volum_server::{
     companion, events::EventEmitter, indexing, project_storage as project_storage_core, recovery,
     remote as remote_core, state::AppState,
@@ -64,7 +64,8 @@ pub fn run() {
                 .map_err(|error| error.to_string())?;
             recovery::apply_pending_restore(&data_dir)?;
             let local_retired = remote_core::local_library_retired(&data_dir);
-            let state = tauri::async_runtime::block_on(AppState::initialize(&data_dir))?;
+            let mut state = tauri::async_runtime::block_on(AppState::initialize(&data_dir))?;
+            state.nurb_folders = Some(Default::default());
             if !local_retired {
                 tauri::async_runtime::block_on(volum_server::seed_defaults(&state))?;
             }
@@ -192,6 +193,9 @@ pub fn run() {
             commands::clear_preview_cache,
             commands::get_preferences,
             commands::list_slicer_apps,
+            nurb::get_nurb_sources,
+            nurb::list_nurb_projects,
+            nurb::get_nurb_preview,
             commands::save_preference,
             menu_bar::set_menu_bar_enabled,
             commands::open_asset,
@@ -239,11 +243,6 @@ pub fn run() {
             backups::prepare_restore_from_destination,
             backups::commit_prepared_restore,
             backups::cancel_prepared_restore,
-            web_sources::preview_web_source,
-            web_sources::list_web_sources,
-            web_sources::save_web_source,
-            web_sources::delete_web_source,
-            web_sources::attach_web_source_file,
             companion_commands::get_companion_status,
             companion_commands::set_companion_enabled,
             companion_commands::set_companion_organization_writes,

@@ -2,7 +2,7 @@ use crate::previews::{self, Mesh};
 use serde::Serialize;
 use std::path::Path;
 
-pub const ALGORITHM_VERSION: &str = "surface-v1";
+pub const ALGORITHM_VERSION: &str = "surface-v2";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,8 +28,8 @@ fn analyze_mesh(mesh: &Mesh) -> Result<GeometryAnalysis, String> {
 
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];
-    for vertex in &mesh.vertices {
-        let point = [vertex.x as f64, vertex.y as f64, vertex.z as f64];
+    for &index in mesh.triangles.iter().flatten() {
+        let point = point(mesh, index)?;
         for axis in [0, 1, 2] {
             min[axis] = min[axis].min(point[axis]);
             max[axis] = max[axis].max(point[axis]);
@@ -211,6 +211,36 @@ fn symmetric_eigenvalues(mut matrix: [[f64; 3]; 3]) -> [f64; 3] {
 mod tests {
     use super::*;
     use crate::previews::Vec3;
+
+    #[test]
+    fn three_mf_analysis_counts_all_plates_but_excludes_the_printer_bed() {
+        use std::io::Write;
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut writer = zip::ZipWriter::new(file.as_file());
+        let options = zip::write::SimpleFileOptions::default();
+        writer.start_file("3D/3dmodel.model", options).unwrap();
+        writer.write_all(br#"<model><resources>
+            <object id="1"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="2" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices>
+            <triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object>
+            <object id="2"><components><component objectid="1"/></components></object></resources>
+            <build><item objectid="1"/><item objectid="2" transform="1 0 0 0 1 0 0 0 1 10 0 0"/></build></model>"#).unwrap();
+        writer
+            .start_file("Metadata/project_settings.config", options)
+            .unwrap();
+        writer
+            .write_all(br#"{"printable_area":["0x0","250x0","250x250","0x250"]}"#)
+            .unwrap();
+        writer
+            .start_file("Metadata/model_settings.config", options)
+            .unwrap();
+        writer.write_all(br#"<config><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/></model_instance></plate>
+            <plate><metadata key="plater_id" value="2"/><model_instance><metadata key="object_id" value="2"/></model_instance></plate></config>"#).unwrap();
+        writer.finish().unwrap();
+        let analysis = analyze_file(file.path(), "3mf").unwrap();
+        assert_eq!(analysis.triangle_count, 2);
+        assert_eq!(analysis.dimensions_mm, [12., 1., 0.]);
+        assert_eq!(analysis.surface_area, 2.);
+    }
 
     fn tetrahedron(vertices: [[f32; 3]; 4]) -> Mesh {
         Mesh {

@@ -25,6 +25,7 @@ Plain HTTP is accepted only when the address is private or the hostname resolves
 
 - In the built-in **Tailscale** mode, reopen the browser sign-in link and check whether the device requires approval in the Tailscale admin console.
 - In System Tailscale mode, confirm Tailscale is installed, signed in, and connected.
+- For **Cloudflare Tunnel**, compare the local `http://127.0.0.1:43821/identity` with the public HTTPS `/identity`. Both should return JSON for the same server. A login page or redirect cannot be used by the native clients. Check [tunnel routing](../server/networking#cloudflare-tunnel).
 - In Custom mode, confirm the listener IP belongs to this computer and is private, and confirm the advertised URL is reachable by clients.
 - Turn Companion Access off and on after the selected network interface becomes available.
 - Check whether another process is already using port `43821`.
@@ -81,7 +82,7 @@ Look under `Conflicts/` when a local file and server revision changed independen
 
 - Keep the Desktop library and NAS staging directories unchanged.
 - Confirm the same `volumd` server is healthy and reachable.
-- Return to **Settings → Advanced → Library hosting → Move this library to a NAS**.
+- Return to **Settings → Advanced → Library hosting** and choose **Review…** next to the interrupted migration.
 - Select **Resume migration**. Verified chunks and complete files are not sent again.
 
 If activation has not started and you no longer want to continue, select **Abandon migration**. Volum first verifies the original NAS identity and requires that NAS to confirm cancellation before it restores local writes and indexing. If the NAS cannot be verified or reached, leave the migration paused and restore connectivity rather than pairing another server.
@@ -111,6 +112,6 @@ Do not manually repair SQLite before preserving the failed data and a coordinate
 
 Include the Volum version, client platform, server mode, and exact non-sensitive error. Do not publish pairing payloads, bearer tokens, private filenames, notes, or library paths.
 
-On a local Desktop, **Settings → Advanced → Troubleshooting → Export diagnostics** creates a redacted report suitable for inspection before sharing. Review it and remove anything you do not want to disclose.
+On a local Desktop, **Settings → Advanced → Troubleshooting → Diagnostics → Export…** creates a redacted report suitable for inspection before sharing. Review it and remove anything you do not want to disclose.
 
 For exploitable security issues, follow [Report a security issue](./security).

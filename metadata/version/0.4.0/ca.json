@@ -1,0 +1,7 @@
+{
+  "description": "Porta la teva biblioteca privada de Volum al banc de treball. Consulta projectes, preferits, fitxers, dimensions, notes, col·leccions i vistes 3D des de l’iPhone o l’iPad.\n\nVincula el dispositiu amb Volum Desktop o amb el teu servidor Volum en un NAS. Connecta-t’hi per Tailscale, una xarxa privada de confiança o HTTPS. Volum comprova la identitat del servidor abans de vincular el dispositiu.\n\nExplora la biblioteca de demostració de només lectura abans de connectar-t’hi. Desa projectes per consultar-los sense connexió i examina els fitxers 3D compatibles al dispositiu. Si el servidor ho permet, pots afegir fotos als projectes i pujar fitxers de models.\n\nVolum és gratuït i de codi obert. No cal crear cap compte de Volum.",
+  "keywords": "impressió 3d,stl,3mf,step,cad,models,biblioteca,taller,fitxers,sense connexió",
+  "marketingUrl": "https://volum.didac.dev/",
+  "promotionalText": "La teva biblioteca 3D privada, de l’ordinador al taller, sense compte de Volum, biblioteca al núvol ni relay públic.",
+  "supportUrl": "https://github.com/sabatesduran/volum/issues"
+}

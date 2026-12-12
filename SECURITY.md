@@ -8,8 +8,8 @@ Include the Volum version, operating system, reproduction steps, and a minimal n
 
 ## Scope
 
-The latest release receives security fixes. Volum does not require an account or upload model files to a hosted Volum cloud. When a user explicitly uses Companion or remote Desktop uploads, selected files travel directly to the paired canonical Desktop or `volumd` server. Approved library roots, app-owned data, authenticated remote routes, IPC validation, upload limits, archive and geometry limits, OS Trash validation, and update signatures are security boundaries and should not be bypassed.
+The latest release receives security fixes. Volum does not require an account or upload model files to a hosted Volum cloud. When a user explicitly uses Companion or remote Desktop uploads, selected files travel over the configured route to the paired Desktop or `volumd` server. A third-party HTTPS proxy such as Cloudflare Tunnel can terminate TLS and handle that traffic. Approved library roots, app-owned data, authenticated remote routes, IPC validation, upload limits, archive and geometry limits, OS Trash validation, and update signatures are security boundaries and should not be bypassed.
 
-Backup ZIPs contain private library metadata such as paths, notes, tags, and source links, but not original model files. They are not encrypted; protect backup folders with appropriate filesystem or NAS permissions. Direct WebDAV credentials are stored in the operating system credential manager and are excluded from both SQLite and backups.
+Backup ZIPs contain private library metadata such as paths, notes, and tags, but not original model files. They are not encrypted; protect backup folders with appropriate filesystem or NAS permissions. Direct WebDAV credentials are stored in the operating system credential manager and are excluded from both SQLite and backups.
 
 See the full [security model](apps/website/docs/reference/security.md) and [private reporting instructions](apps/website/docs/help/security.md).

@@ -20,6 +20,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react
 import { formatBytes, formatNumber } from "../../lib/format";
 import { localizedError, t, useLanguage } from "../../lib/i18n";
 import { previewLocalStl, type LocalStlFile, type LocalStlPreview } from "../../lib/localStl";
+import { useDebouncedSearch } from "../../lib/useDebouncedSearch";
 import { notifyCompletion } from "../../lib/notifications";
 import { buildObjectPreviewSamples, ObjectPreviewThumbnail } from "../../components/ObjectPreviewThumbnail";
 import { isDemoCredential } from "../../lib/demo";
@@ -68,7 +69,7 @@ export function LocalStlPreviewScreen({
   const [destination, setDestination] = useState<Destination>("new");
   const [projectName, setProjectName] = useState(() => modelBasename(file.filename));
   const [projectId, setProjectId] = useState("");
-  const [search, setSearch] = useState("");
+  const search = useDebouncedSearch();
   const [progress, setProgress] = useState<UploadProgress>();
   const [uploading, setUploading] = useState(false);
   const [uploadId, setUploadId] = useState("");
@@ -116,13 +117,13 @@ export function LocalStlPreviewScreen({
   });
   const projectPath = useMemo(() => {
     const parameters = new URLSearchParams({ limit: "100", sort: "modified" });
-    if (search.trim()) parameters.set("search", search.trim());
+    if (search.query) parameters.set("search", search.query);
     return `/api/v1/projects?${parameters}`;
-  }, [search]);
+  }, [search.query]);
   const projects = useQuery({
     queryKey: ["local-stl-projects", pairedCredential?.baseUrl, projectPath],
     queryFn: () => requestJson<CompanionPage<ProjectSummary>>(pairedCredential!, projectPath),
-    enabled: saveIntent
+    enabled: saveIntent && !search.pending
       && destination === "existing"
       && Boolean(pairedCredential)
       && Boolean(status.data?.capabilities.fileUploads),
@@ -148,12 +149,14 @@ export function LocalStlPreviewScreen({
       setReplacing(false);
     }
   };
+  const matchingProjects = search.pending || projects.isError ? [] :
+    projects.data?.items.filter((project) => !project.missing && project.storageMode !== "linked") ?? [];
+  const validTarget = destination === "new" ? Boolean(projectName.trim()) : matchingProjects.some((item) => item.id === projectId);
   const save = async () => {
-    if (!pairedCredential || uploading) return;
+    if (!pairedCredential || uploading || !validTarget || !status.data?.capabilities.fileUploads) return;
     const target = destination === "new"
       ? { projectName: projectName.trim() }
       : { projectId };
-    if (!("projectName" in target ? target.projectName : target.projectId)) return;
     const nextUploadId = crypto.randomUUID();
     setUploadId(nextUploadId);
     setUploading(true);
@@ -209,7 +212,6 @@ export function LocalStlPreviewScreen({
   const dimensions = preview?.dimensions
     .map((value) => `${formatNumber(value)} mm`)
     .join(" × ");
-  const matchingProjects = projects.data?.items.filter((project) => !project.missing) ?? [];
   const selectedObject = preview?.objects.find((object) => object.id === selectedObjectId);
   const objectPreviewSamples = useMemo(
     () => objectsOpen && preview ? buildObjectPreviewSamples(preview.payload, preview.objects) : new Map<number, number[]>(),
@@ -253,7 +255,7 @@ export function LocalStlPreviewScreen({
 
   return <main className="local-stl-screen">
     <header className="local-stl-header">
-      <button className="round-button" aria-label={t("Discard 3D file")} disabled={uploading} onClick={onDiscard}><ArrowLeft /></button>
+      <button className="round-button" data-mobile-back aria-label={t("Discard 3D file")} disabled={uploading} onClick={onDiscard}><ArrowLeft /></button>
       <div><span>{t("{format} PREVIEW", { format: file.extension.toLocaleUpperCase() })}</span><strong>{file.filename}</strong></div>
       <button className="round-button" aria-label={t("Replace 3D file")} disabled={uploading || replacing} onClick={() => void replace()}>{replacing ? <LoaderCircle className="spin" /> : <RefreshCw />}</button>
     </header>
@@ -272,7 +274,7 @@ export function LocalStlPreviewScreen({
 
     <section className="local-stl-details">
       {selectedObject && <section className="local-object-inspector" aria-label={t("Selected object details")}>
-        <header><div><span>{t("OBJECT {current} OF {count}", { current: selectedObject.id, count: preview?.objects.length ?? 0 })}</span><strong>{selectedObject.name || t("Object {number}", { number: selectedObject.id })}</strong></div><button className="round-button" aria-label={t("Clear object selection")} onClick={() => selectObject(undefined)}><X /></button></header>
+        <header><div><span>{t("OBJECT {current} OF {count}", { current: selectedObject.id, count: preview?.objects.length ?? 0 })}</span><strong>{selectedObject.name || t("Object {number}", { number: selectedObject.id })}</strong></div><button className="round-button" data-mobile-back aria-label={t("Clear object selection")} onClick={() => selectObject(undefined)}><X /></button></header>
         <div className="local-object-inspector__metrics">
           <div><span>{t("X · WIDTH")}</span><strong>{formatNumber(selectedObject.dimensions[0])} mm</strong></div>
           <div><span>{t("Y · DEPTH")}</span><strong>{formatNumber(selectedObject.dimensions[1])} mm</strong></div>
@@ -302,7 +304,7 @@ export function LocalStlPreviewScreen({
 
     {objectsOpen && preview && <div className="sheet-scrim" role="presentation">
       <section className="mobile-sheet mobile-sheet--tall local-objects-sheet" role="dialog" aria-modal="true" aria-labelledby="local-objects-title">
-        <header><div><span className="eyebrow">{t("3D OBJECTS")}</span><h2 id="local-objects-title">{t("Inspect individual objects")}</h2></div><button className="round-button" aria-label={t("Close")} onClick={() => setObjectsOpen(false)}><X /></button></header>
+        <header><div><span className="eyebrow">{t("3D OBJECTS")}</span><h2 id="local-objects-title">{t("Inspect individual objects")}</h2></div><button className="round-button" data-mobile-back aria-label={t("Close")} onClick={() => setObjectsOpen(false)}><X /></button></header>
         <p>{t("Objects are inferred from disconnected model geometry.")}</p>
         <div className="local-objects-list">{preview.objects.map((object) => <button key={object.id} className={selectedObjectId === object.id ? "is-selected" : ""} aria-pressed={selectedObjectId === object.id} onClick={() => { selectObject(object.id); setObjectsOpen(false); }}><ObjectPreviewThumbnail payload={preview.payload} object={object} samples={objectPreviewSamples.get(object.id)} /><div><strong>{object.name || t("Object {number}", { number: object.id })}</strong><small>{object.dimensions.map((value) => `${formatNumber(value)} mm`).join(" × ")}</small><small>{t("{count} triangles", { count: formatNumber(object.triangleCount) })}</small></div>{selectedObjectId === object.id && <Check />}</button>)}</div>
       </section>
@@ -310,7 +312,7 @@ export function LocalStlPreviewScreen({
 
     {saveIntent && pairedCredential && <div className="sheet-scrim" role="presentation">
       <section className="mobile-sheet mobile-sheet--tall local-save-sheet" role="dialog" aria-modal="true" aria-labelledby="local-save-title">
-        <header><div><span className="eyebrow">{t("SAVE TO VOLUM")}</span><h2 id="local-save-title">{t("Choose a destination")}</h2></div><button className="round-button" aria-label={t("Close")} disabled={uploading} onClick={closeSave}><X /></button></header>
+        <header><div><span className="eyebrow">{t("SAVE TO VOLUM")}</span><h2 id="local-save-title">{t("Choose a destination")}</h2></div><button className="round-button" data-mobile-back aria-label={t("Close")} disabled={uploading} onClick={closeSave}><X /></button></header>
         {status.isPending
           ? <div className="local-save-state" role="status"><LoaderCircle className="spin" /><strong>{t("Connecting to Volum Desktop…")}</strong><span>{t("Checking that your paired Desktop is ready.")}</span></div>
           : status.isError
@@ -325,8 +327,8 @@ export function LocalStlPreviewScreen({
                 {destination === "new"
                   ? <label className="sheet-field"><span>{t("Project name")}</span><input value={projectName} maxLength={160} disabled={uploading} autoFocus onChange={(event) => setProjectName(event.target.value)} /></label>
                   : <div className="local-project-picker">
-                    <label className="capture-project-search"><Search /><input value={search} disabled={uploading} placeholder={t("Search projects")} onChange={(event) => { setSearch(event.target.value); setProjectId(""); }} /></label>
-                    {projects.isPending
+                    <label className="capture-project-search"><Search /><input value={search.value} aria-label={t("Search projects")} disabled={uploading} placeholder={t("Search projects")} onChange={(event) => { search.change(event.target.value); setProjectId(""); }} /></label>
+                    {search.pending || projects.isPending
                       ? <div className="local-project-picker__state"><LoaderCircle className="spin" />{t("Loading projects…")}</div>
                       : projects.isError
                         ? <div className="local-project-picker__state is-error"><CircleAlert />{localizedError(projects.error)}</div>
@@ -336,7 +338,7 @@ export function LocalStlPreviewScreen({
                   </div>}
                 {uploading && <div className="upload-status" role="status" aria-live="polite"><div><LoaderCircle className="spin" /><strong>{canceling ? t("Canceling upload") : t("Saving to Desktop")}</strong><span>{percent}%</span></div><div className="upload-progress"><span style={{ width: `${percent}%` }} /></div><small>{t("Keep Volum open until the file is imported.")}</small><button className="cancel-upload-button" disabled={canceling} onClick={() => void cancel()}><X />{canceling ? t("Canceling…") : t("Cancel upload")}</button></div>}
                 {saveError && <div className="error-banner" role="alert"><CircleAlert />{saveError}</div>}
-                <button className="button button--primary button--large sheet-submit" disabled={uploading || (destination === "new" ? !projectName.trim() : !projectId)} onClick={() => void save()}>{uploading ? <LoaderCircle className="spin" /> : <UploadCloud />}{t("Save file")}</button>
+                <button className="button button--primary button--large sheet-submit" disabled={uploading || !validTarget} onClick={() => void save()}>{uploading ? <LoaderCircle className="spin" /> : <UploadCloud />}{t("Save file")}</button>
               </>}
       </section>
     </div>}

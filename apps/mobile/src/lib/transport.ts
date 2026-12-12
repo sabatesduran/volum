@@ -23,16 +23,16 @@ const CONNECTION_ERROR_MESSAGES = new Set([
   "Volum Desktop did not respond. Check that it is open and Companion Access is on.",
   "The connection to Volum Desktop failed.",
 ]);
-const verifiedOrigins = new Set<string>();
+const verifiedOrigins = new Map<string, string>();
 const UNVERIFIED_ORIGIN_ERROR = "Volum Desktop is unreachable. Showing offline copies.";
 
-export function markOriginVerified(value: string) {
-  verifiedOrigins.add(normalizeServerUrl(value));
+export function markOriginVerified(value: string, serverId: string) {
+  verifiedOrigins.set(normalizeServerUrl(value), serverId);
 }
 
-export function isOriginVerified(value: string) {
+export function isOriginVerified(value: string, serverId: string) {
   try {
-    return verifiedOrigins.has(normalizeServerUrl(value));
+    return verifiedOrigins.get(normalizeServerUrl(value)) === serverId;
   } catch {
     return false;
   }
@@ -71,10 +71,15 @@ async function nativeJson<T>(baseUrl: string, path: string, token?: string, body
   return new CompanionClient(nativeTransport(baseUrl), token).json<T>(path, method, body);
 }
 
+function compatibleIdentity(identity: { serverId: string; protocolMin: number; protocolMax: number }, expected: string) {
+  return identity?.serverId === expected && Number.isInteger(identity.protocolMin) && Number.isInteger(identity.protocolMax)
+    && identity.protocolMin === 1 && identity.protocolMax >= 1;
+}
+
 export async function pairWithDesktop(payload: PairingPayload): Promise<Credential> {
   const baseUrl = normalizeServerUrl(payload.baseUrl);
   const identity = await nativeJson<{ serverId: string; protocolMin: number; protocolMax: number }>(baseUrl, "/identity");
-  if (identity.serverId !== payload.serverId || identity.protocolMin > 1 || identity.protocolMax < 1) {
+  if (!compatibleIdentity(identity, payload.serverId)) {
     verifiedOrigins.delete(baseUrl);
     throw new CompanionApiError("This address belongs to a different or incompatible Volum server.", 0, "server_identity_mismatch");
   }
@@ -86,22 +91,22 @@ export async function pairWithDesktop(payload: PairingPayload): Promise<Credenti
     { secret: payload.secret, deviceName: deviceName(), platform },
     "POST",
   );
-  if (result.serverId !== payload.serverId || result.protocolVersion !== 1) {
+  if (result?.serverId !== payload.serverId || result.protocolVersion !== 1 || typeof result.token !== "string" || !result.token.trim() || typeof result.deviceId !== "string" || !result.deviceId.trim()) {
     verifiedOrigins.delete(baseUrl);
     throw new CompanionApiError("This Volum Desktop identity changed during pairing.", 0, "server_identity_mismatch");
   }
-  markOriginVerified(baseUrl);
+  markOriginVerified(baseUrl, result.serverId);
   return { serverId: result.serverId, serverName: payload.serverName, baseUrl, deviceId: result.deviceId, token: result.token };
 }
 
 export async function verifyServerIdentity(baseUrl: string, expectedServerId: string) {
   const normalized = normalizeServerUrl(baseUrl);
   const identity = await nativeJson<{ serverId: string; protocolMin: number; protocolMax: number }>(normalized, "/identity");
-  if (identity.serverId !== expectedServerId || identity.protocolMin > 1 || identity.protocolMax < 1) {
+  if (!compatibleIdentity(identity, expectedServerId)) {
     verifiedOrigins.delete(normalized);
     throw new CompanionApiError("That address belongs to a different Volum server.", 0, "server_identity_mismatch");
   }
-  markOriginVerified(normalized);
+  markOriginVerified(normalized, expectedServerId);
   return normalized;
 }
 
@@ -272,7 +277,7 @@ export function normalizeServerUrl(value: string): string {
   const localName = /(?:\.local|\.ts\.net)(?::\d+)?\/?$/i.test(input);
   try { url = new URL(hasScheme ? input : rawIpv6 ? `http://[${input}]` : bracketedIpv6 || privateIpv4 || localName ? `http://${input}` : `https://${input}`); }
   catch { throw new CompanionError("That server address is not valid."); }
-  if (url.username || url.password || url.search || url.hash || (url.pathname && url.pathname !== "/")) {
+  if (url.port === "0" || url.username || url.password || url.search || url.hash || (url.pathname && url.pathname !== "/")) {
     throw new CompanionError("Enter only the Volum server origin, without a path, query, or credentials.");
   }
   const hasPort = !rawIpv6 && /:\d+\/?$/.test(input);
@@ -281,7 +286,7 @@ export function normalizeServerUrl(value: string): string {
 }
 
 function requireVerifiedOrigin(credential: Credential) {
-  if (!isOriginVerified(credential.baseUrl)) {
+  if (!isOriginVerified(credential.baseUrl, credential.serverId)) {
     throw new CompanionApiError(UNVERIFIED_ORIGIN_ERROR, 0, "server_unverified", true);
   }
 }
@@ -289,7 +294,10 @@ function requireVerifiedOrigin(credential: Credential) {
 export function transportForServerUrl(value: string, original?: PairingPayload): PairingPayload["transport"] {
   const baseUrl = normalizeServerUrl(value);
   if (baseUrl.startsWith("https://")) return "https";
-  if (original?.transport === "tailscale-http" && baseUrl === normalizeServerUrl(original.baseUrl)) return "tailscale-http";
+  const host = new URL(baseUrl).hostname;
+  const tailnetAddress = host.endsWith(".ts.net") || /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+$/.test(host)
+    || host.startsWith("[fd7a:115c:a1e0:");
+  if (tailnetAddress && original?.transport === "tailscale-http" && baseUrl === normalizeServerUrl(original.baseUrl)) return "tailscale-http";
   return "private-http";
 }
 
@@ -311,11 +319,16 @@ export function parsePairingPayload(value: string): PairingPayload {
   let payload: Partial<PairingPayload>;
   try { payload = JSON.parse(value) as Partial<PairingPayload>; }
   catch { throw new CompanionError("That is not a Volum pairing code."); }
-  if (payload.version !== 1 || !["tailscale-http", "private-http", "https"].includes(String(payload.transport)) || !payload.serverId || !payload.serverName || !payload.baseUrl || !payload.secret || !payload.expiresAt) {
+  const nonempty = (field: unknown): field is string => typeof field === "string" && field.trim().length > 0;
+  if (payload?.version !== 1 || !nonempty(payload.transport) || !["tailscale-http", "private-http", "https"].includes(payload.transport)
+      || !nonempty(payload.serverId) || !nonempty(payload.serverName) || !nonempty(payload.baseUrl)
+      || !nonempty(payload.secret) || !nonempty(payload.expiresAt) || !Number.isFinite(Date.parse(payload.expiresAt))
+      || !/^https?:\/\//i.test(payload.baseUrl)) {
     throw new CompanionError("That is not a compatible Volum pairing code.");
   }
   if (Date.parse(payload.expiresAt) <= Date.now()) throw new CompanionError("This pairing code has expired. Create a new one on Volum Desktop.");
-  return payload as PairingPayload;
+  // A QR label alone must never skip the private HTTP confirmation.
+  return pairingPayloadWithAddress(payload as PairingPayload, payload.baseUrl);
 }
 
 function deviceName(): string {

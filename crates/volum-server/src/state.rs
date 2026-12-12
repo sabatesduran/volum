@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 pub struct AppState {
     pub pool: SqlitePool,
     pub data_dir: PathBuf,
+    pub nurb_folders: Option<crate::indexing::nurb::FolderIndex>,
     pub scans: Arc<RwLock<HashMap<String, ScanStatus>>>,
     pub pauses: Arc<RwLock<HashMap<String, Arc<AtomicBool>>>>,
     pub watchers: Arc<std::sync::Mutex<HashMap<String, RecommendedWatcher>>>,
@@ -83,6 +84,7 @@ impl AppState {
         Ok(Self {
             pool,
             data_dir: data_dir.to_path_buf(),
+            nurb_folders: None,
             scans: Arc::new(RwLock::new(HashMap::new())),
             pauses: Arc::new(RwLock::new(HashMap::new())),
             watchers: Arc::new(std::sync::Mutex::new(HashMap::new())),
@@ -153,8 +155,84 @@ mod tests {
             .fetch_one(&state.pool)
             .await
             .unwrap();
-        assert_eq!(versions.last(), Some(&13));
+        assert_eq!(
+            versions.last().copied(),
+            all.iter().map(|m| m.version).max()
+        );
         assert_eq!(trash_columns, 2);
+    }
+
+    #[tokio::test]
+    async fn retiring_imports_preserves_projects_weights_and_collection_membership() {
+        let directory = tempfile::tempdir().unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(directory.path().join("volum.sqlite3"))
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .connect_with(options)
+            .await
+            .unwrap();
+        let all = sqlx::migrate!("./migrations");
+        sqlx::migrate::Migrator {
+            migrations: Cow::Owned(all.iter().filter(|m| m.version <= 13).cloned().collect()),
+            ..sqlx::migrate::Migrator::DEFAULT
+        }
+        .run(&pool)
+        .await
+        .unwrap();
+        sqlx::raw_sql(
+            r#"
+            INSERT INTO library_roots (id, path, display_name, created_at, updated_at)
+              VALUES ('root', '/library', 'Library', 't', 't');
+            INSERT INTO folders (id, root_id, relative_path, name) VALUES ('f', 'root', '', 'Folder');
+            INSERT INTO models (id, folder_id, display_name, grouping_key, favorite, added_at, updated_at)
+              VALUES ('a', 'f', 'Lamp', 'a', 1, 't', 't'), ('b', 'f', 'Tray', 'b', 0, 't', 't');
+            INSERT INTO web_sources (id, provider, canonical_url, title, model_id, fetched_at, created_at, updated_at)
+              VALUES ('s1', 'legacy', 'https://example.org/a', 'Lamp', 'a', 't', 't', 't'),
+                     ('s2', 'legacy', 'https://example.org/c', 'Chair', NULL, 't', 't', 't');
+            INSERT INTO cost_estimates (id, model_id, plastic_g, quantity, source, created_at, updated_at)
+              VALUES ('e', 'a', 13.5, 1, 'web', 't', 't');
+            INSERT INTO tags (id, name, created_at, updated_at) VALUES ('existing', 'Imported models', 't', 't');
+            INSERT INTO collections (id, name, kind, rule_json, created_at, updated_at) VALUES
+              ('c1', 'Favorites', 'smart', '{"rules":[{"field":"webSource","operator":"is","value":true},{"field":"favorite","operator":"is","value":true}]}', 't', 't'),
+              ('c2', 'Others', 'smart', '{"rules":[{"field":"webSource","operator":"is","value":false}]}', 't', 't');
+            INSERT INTO saved_searches (id, name, query_json, created_at, updated_at)
+              VALUES ('q', 'Local', '{"hasWebSource":false}', 't', 't');
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+
+        let state = AppState::initialize(directory.path()).await.unwrap();
+        let records: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM archived_project_sources")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(records, 2);
+        let weight: (f64, String) = sqlx::query_as("SELECT plastic_g, source FROM cost_estimates")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(weight, (13.5, "manual".into()));
+        let collections = crate::commands::list_collections(&state).await.unwrap();
+        assert_eq!(collections.len(), 2);
+        for collection in collections {
+            assert_eq!(collection.model_count, 1);
+            let rule = collection.rule.unwrap();
+            assert_eq!(rule.rules[0].field, "tag");
+            assert_ne!(rule.rules[0].value, "existing");
+        }
+        let search = crate::commands::list_saved_searches(&state)
+            .await
+            .unwrap()
+            .remove(0);
+        let matches = crate::commands::list_models(search.query, &state)
+            .await
+            .unwrap();
+        assert_eq!(matches.total, 1);
+        assert_eq!(matches.items[0].id, "b");
     }
 
     #[tokio::test]

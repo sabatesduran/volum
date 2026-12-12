@@ -25,6 +25,16 @@ Volum does not automatically rename or reorganize linked source files. Operation
 
 Linked folders are suitable for existing archives, removable drives, and mounted NAS shares.
 
+## Nurb projects
+
+In a local Desktop library, Volum automatically tags Nurb projects and shows one card per project. Choose **Filter → Tag → Nurb**, or search for a project or model by name. Open the card to switch between its models. The automatic tag leaves your own tags unchanged.
+
+For **Nurb Desktop**, Volum opens the local database in read-only mode and displays the previews Nurb has already saved. Check the detected paths in **Settings → Applications**. Keep a separate backup of your Nurb library.
+
+For **folder projects**, link the folder containing `parts/` in **Settings → Library**. Volum checks for a Nurb import and a part or assembly decorator in `parts/*.py` without executing Python. The card groups supported exports in `build/` and matching files at the project root. Select an export to open it in the Volum viewer. The original files and project records stay in place.
+
+A project can appear before its first export. Volum treats a Nurb database project and a separate folder checkout as independent copies, even if they have the same name. An isolated STL or 3MF may lack enough information to identify its origin.
+
 ## Managed libraries
 
 In a managed library, Volum owns a predictable layout:
@@ -58,8 +68,8 @@ The canonical Desktop can copy or move a linked project into a managed library:
 
 This operation remains host-only because it changes authoritative filesystem storage.
 
-## Backups are different from model-file backups
+## What a Desktop backup includes
 
-Desktop backup archives contain Volum data and user-owned media, not the original linked model files. Continue backing up linked and managed project folders using your normal storage backup.
+Desktop backups contain Volum data, photos and the files in your managed library when that folder is available. Connect the drive before running a backup. Back up linked folders separately because Volum leaves their files in place.
 
 For `volumd`, snapshot the server database and managed library together. See [Storage and backups](../server/storage-and-backups).

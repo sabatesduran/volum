@@ -1,6 +1,6 @@
 [package]
 name = "volum-server"
-version = "0.3.0"
+version = "0.4.0"
 description = "Transport-neutral Volum library and Companion server services"
 edition.workspace = true
 license.workspace = true
@@ -11,6 +11,8 @@ default = []
 embedded-tailscale = ["dep:tailscale"]
 
 [dependencies]
+volum-transport = { path = "../volum-transport", version = "0.1.0" }
+volum-mesh = { path = "../volum-mesh", version = "0.1.0" }
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true

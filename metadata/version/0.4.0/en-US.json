@@ -1,0 +1,8 @@
+{
+  "description": "Take your private Volum library to the workbench. Browse projects, favorites, files, dimensions, notes, collections, and 3D previews from iPhone or iPad.\n\nPair with Volum Desktop or your own Volum server on a NAS. Connect over Tailscale, a trusted private network or HTTPS. Volum checks the server identity before pairing.\n\nExplore the read-only demo library before connecting. Keep selected projects offline and inspect supported 3D files on your device. With permission from the host, you can add project photos and upload model files.\n\nVolum is free and open source. No Volum account is required.",
+  "keywords": "3d printing,stl,3mf,step,cad,models,library,workshop,files,offline",
+  "marketingUrl": "https://volum.didac.dev/",
+  "promotionalText": "Your private 3D library, from desktop to workbench—without a Volum account, cloud library, or public relay.",
+  "supportUrl": "https://github.com/sabatesduran/volum/issues",
+  "whatsNew": "Preview STL, OBJ and 3MF files on your iPhone or iPad before saving them to your library.\n\nNew\n• Open a model in Photo Room to compose a workshop photo or share a rotating view.\n• Keep a folder, collection or saved search offline so you can find your projects even when the host is asleep.\n\nImproved\n• If pairing fails, review the server address and try again with the same unexpired code.\n• Test a new connection in Settings before saving it. Volum checks that you’re reaching the same library.\n\nFixed\n• Saved projects keep their last working preview if a refresh fails."
+}

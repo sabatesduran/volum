@@ -9,7 +9,7 @@ Volum's network protocol is versioned independently from Desktop, mobile, and se
 
 ## Protocol negotiation
 
-Pairing exchanges the minimum and maximum supported protocol versions. A client refuses pairing when there is no overlap and indicates which side needs an update.
+Before exchanging the pairing secret, each client reads the protocol range from `/identity`. Pairing stops if the server ID differs or the supported versions do not overlap.
 
 The current branch implements protocol version `1` and the `/api/v1` route family.
 

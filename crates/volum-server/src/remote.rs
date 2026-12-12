@@ -4,13 +4,13 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
-    net::{IpAddr, ToSocketAddrs},
     path::{Component, Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 use tokio::{io::AsyncWriteExt, sync::Mutex};
 use tokio_util::io::ReaderStream;
+use volum_transport::{validate_base_url, validated_url};
 
 const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
 const MAX_BINARY_BYTES: usize = 64 * 1024 * 1024;
@@ -23,7 +23,7 @@ type RemoteResult<T> = Result<T, String>;
 #[derive(Clone)]
 pub struct RemoteController {
     inner: Arc<Mutex<RemoteInner>>,
-    client: reqwest::Client,
+    client: volum_transport::Client,
     sync_lock: Arc<Mutex<()>>,
     verified_endpoint: Arc<Mutex<Option<VerifiedEndpoint>>>,
     credentials: SharedCredentialStore,
@@ -92,6 +92,7 @@ struct MirrorConfig {
     #[serde(default)]
     selection: MirrorSelection,
     last_sync_at: Option<String>,
+    last_conflict_at: Option<String>,
     last_error: Option<String>,
 }
 
@@ -200,6 +201,7 @@ pub struct RemoteMirrorSettings {
     folder_ids: Vec<String>,
     collection_ids: Vec<String>,
     last_sync_at: Option<String>,
+    last_conflict_at: Option<String>,
     last_error: Option<String>,
 }
 
@@ -301,11 +303,7 @@ impl RemoteController {
     pub fn new(data_dir: &Path, credentials: SharedCredentialStore) -> RemoteResult<Self> {
         let path = data_dir.join("remote.json");
         let config = load_config(&path)?;
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(8))
-            .timeout(Duration::from_secs(60))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
+        let client = volum_transport::Client::new(Duration::from_secs(8), Duration::from_secs(60))
             .map_err(|error| format!("Could not initialize remote networking: {error}"))?;
         Ok(Self {
             inner: Arc::new(Mutex::new(RemoteInner { config, path })),
@@ -373,7 +371,7 @@ impl RemoteController {
         let identity_url = validated_url(&endpoint.base_url, "/identity")?;
         let identity = self
             .client
-            .get(identity_url)
+            .request(reqwest::Method::GET, identity_url)?
             .send()
             .await
             .map_err(friendly_network_error)?
@@ -404,12 +402,21 @@ impl RemoteController {
             Ok((endpoint, token)) => self
                 .send_json(&endpoint, &token, "/api/v1/status", "GET", None)
                 .await
-                .map(|_| true),
+                .and_then(|status| {
+                    if status["serverId"] != endpoint.server_id {
+                        return Err("The configured address belongs to a different Volum server"
+                            .to_string());
+                    }
+                    Ok(true)
+                }),
             Err(error) => Err(error),
         };
         match online {
             Ok(value) => status_from_config(&config, value, None),
-            Err(error) => status_from_config(&config, false, Some(error)),
+            Err(error) => {
+                *self.verified_endpoint.lock().await = None;
+                status_from_config(&config, false, Some(error))
+            }
         }
     }
 
@@ -422,6 +429,7 @@ impl RemoteController {
         payload_json: &str,
         migration: bool,
     ) -> RemoteResult<BackendConnectionStatus> {
+        let _sync_guard = self.sync_lock.lock().await;
         let payload: PairingPayload = serde_json::from_str(payload_json.trim())
             .map_err(|_| "Paste a complete Volum pairing payload".to_string())?;
         let migration_payload = payload.purpose.as_deref() == Some("library-migration");
@@ -469,7 +477,7 @@ impl RemoteController {
         let identity_url = validated_url(&base_url, "/identity")?;
         let identity = self
             .client
-            .get(identity_url)
+            .request(reqwest::Method::GET, identity_url)?
             .send()
             .await
             .map_err(friendly_network_error)?
@@ -491,7 +499,7 @@ impl RemoteController {
         let pair_url = validated_url(&base_url, "/pair")?;
         let response = self
             .client
-            .post(pair_url)
+            .request(reqwest::Method::POST, pair_url)?
             .json(&serde_json::json!({
                 "secret": payload.secret,
                 "deviceName": desktop_device_name(),
@@ -545,6 +553,7 @@ impl RemoteController {
     }
 
     async fn use_local(&self) -> RemoteResult<BackendConnectionStatus> {
+        let _sync_guard = self.sync_lock.lock().await;
         let mut inner = self.inner.lock().await;
         if inner.config.retired_local.is_some() {
             return Err("This Desktop library was retired after moving it to the NAS. Use the canonical NAS library or follow the migration rollback guide.".into());
@@ -555,6 +564,7 @@ impl RemoteController {
     }
 
     async fn use_remote(&self) -> RemoteResult<BackendConnectionStatus> {
+        let _sync_guard = self.sync_lock.lock().await;
         {
             let mut inner = self.inner.lock().await;
             if inner.config.remote.is_none() {
@@ -567,6 +577,7 @@ impl RemoteController {
     }
 
     async fn forget_remote(&self) -> RemoteResult<BackendConnectionStatus> {
+        let _sync_guard = self.sync_lock.lock().await;
         if self.inner.lock().await.config.retired_local.is_some() {
             return Err("The canonical NAS server cannot be forgotten while this Desktop holds its migration rollback copy.".into());
         }
@@ -602,11 +613,11 @@ impl RemoteController {
     ) -> RemoteResult<serde_json::Value> {
         let url = validated_url(&endpoint.base_url, path)?;
         let mut request = match method {
-            "GET" => self.client.get(url),
-            "POST" => self.client.post(url),
-            "PUT" => self.client.put(url),
-            "PATCH" => self.client.patch(url),
-            "DELETE" => self.client.delete(url),
+            "GET" => self.client.request(reqwest::Method::GET, url)?,
+            "POST" => self.client.request(reqwest::Method::POST, url)?,
+            "PUT" => self.client.request(reqwest::Method::PUT, url)?,
+            "PATCH" => self.client.request(reqwest::Method::PATCH, url)?,
+            "DELETE" => self.client.request(reqwest::Method::DELETE, url)?,
             _ => return Err("The remote request method is invalid".into()),
         }
         .bearer_auth(token);
@@ -696,7 +707,7 @@ impl RemoteController {
         let url = validated_url(&endpoint.base_url, &path)?;
         let response = self
             .client
-            .put(url)
+            .request(reqwest::Method::PUT, url)?
             .bearer_auth(token)
             .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
             .body(bytes.to_vec())
@@ -759,6 +770,7 @@ impl RemoteController {
     pub(crate) async fn restore_retired_local_library(
         &self,
     ) -> RemoteResult<BackendConnectionStatus> {
+        let _sync_guard = self.sync_lock.lock().await;
         let mut inner = self.inner.lock().await;
         if inner.config.retired_local.is_none() {
             return Err("This Desktop does not have a retired migration library".into());
@@ -772,6 +784,7 @@ impl RemoteController {
     pub(crate) async fn restore_migration_local_mode(
         &self,
     ) -> RemoteResult<BackendConnectionStatus> {
+        let _sync_guard = self.sync_lock.lock().await;
         let mut inner = self.inner.lock().await;
         if inner.config.retired_local.is_some() {
             return Err(
@@ -789,10 +802,27 @@ impl RemoteController {
         enabled: bool,
         mode: Option<String>,
     ) -> RemoteResult<BackendConnectionStatus> {
+        let _sync_guard = self.sync_lock.lock().await;
+        self.update_mirror(path, enabled, mode).await
+    }
+
+    // Callers hold sync_lock so the active folder cannot change mid-transfer.
+    async fn update_mirror(
+        &self,
+        path: Option<String>,
+        enabled: bool,
+        mode: Option<String>,
+    ) -> RemoteResult<BackendConnectionStatus> {
         let mut inner = self.inner.lock().await;
-        if inner.config.remote.is_none() {
-            return Err("Pair this Desktop with a Volum server before enabling a mirror".into());
-        }
+        let server_id = &inner
+            .config
+            .remote
+            .as_ref()
+            .filter(|_| inner.config.mode == "remote")
+            .ok_or_else(|| {
+                "Connect this Desktop to a Volum server before enabling a mirror".to_string()
+            })?
+            .server_id;
         if enabled {
             let previous = inner.config.mirror.clone();
             let mode = mode
@@ -825,17 +855,50 @@ impl RemoteController {
             {
                 return Err("Choose a mirror outside Volum's app-data folder".into());
             }
+            let manifest_path =
+                checked_relative_path(&canonical, Path::new(".volum/manifest.json"))?;
+            // Validate ownership before saving the location, including when re-enabling a copy.
+            let manifest = read_local_manifest(&manifest_path, server_id)?;
+            let previous_sync = previous
+                .as_ref()
+                .filter(|old| Path::new(&old.path) == canonical && manifest.is_some());
+            let mut selection = previous
+                .as_ref()
+                .map(|value| value.selection.clone())
+                .unwrap_or_default();
+            // The first switch from all to selected keeps downloaded projects,
+            // even when the user paused sync before changing modes.
+            if mode == "selected"
+                && previous_sync.is_some_and(|old| old.mode == "all")
+                && selection.project_ids.is_empty()
+                && selection.folder_ids.is_empty()
+                && selection.collection_ids.is_empty()
+            {
+                if let Some(manifest) = manifest {
+                    selection.project_ids = manifest
+                        .assets
+                        .into_iter()
+                        .map(|asset| asset.project_id)
+                        .collect();
+                    selection.project_ids.sort();
+                    selection.project_ids.dedup();
+                    if selection.project_ids.len() + selection.excluded_project_ids.len()
+                        > MAX_MIRROR_SELECTION_ITEMS
+                    {
+                        return Err(
+                            "Too many projects to switch to a selection while keeping every file"
+                                .into(),
+                        );
+                    }
+                }
+            }
             inner.config.mirror = Some(MirrorConfig {
                 path: canonical.to_string_lossy().to_string(),
                 enabled: true,
                 mode,
-                selection: previous
-                    .as_ref()
-                    .map(|value| value.selection.clone())
-                    .unwrap_or_default(),
-                last_sync_at: previous
-                    .as_ref()
-                    .and_then(|value| value.last_sync_at.clone()),
+                selection,
+                last_sync_at: previous_sync.and_then(|value| value.last_sync_at.clone()),
+                last_conflict_at: previous_sync.and_then(|value| value.last_conflict_at.clone()),
                 last_error: None,
             });
         } else if let Some(mirror) = inner.config.mirror.as_mut() {
@@ -867,56 +930,26 @@ impl RemoteController {
             folder_ids: selection.folder_ids,
             collection_ids: selection.collection_ids,
             last_sync_at: mirror.and_then(|value| value.last_sync_at.clone()),
+            last_conflict_at: mirror.and_then(|value| value.last_conflict_at.clone()),
             last_error: mirror.and_then(|value| value.last_error.clone()),
         }
     }
 
     async fn set_mirror_mode(&self, mode: &str) -> RemoteResult<RemoteMirrorSettings> {
-        validate_mirror_mode(mode)?;
-        let (mirror, path) = {
-            let inner = self.inner.lock().await;
-            let mirror = inner
-                .config
-                .mirror
-                .clone()
-                .ok_or_else(|| "Choose a folder for local project files first".to_string())?;
-            (mirror.clone(), inner.path.clone())
-        };
-        let mut seeded_project_ids = Vec::new();
-        if mode == "selected"
-            && mirror.mode == "all"
-            && mirror.selection.project_ids.is_empty()
-            && mirror.selection.folder_ids.is_empty()
-            && mirror.selection.collection_ids.is_empty()
-        {
-            let root = PathBuf::from(&mirror.path)
-                .canonicalize()
-                .map_err(|_| "The local project-files folder is unavailable".to_string())?;
-            let manifest_path = checked_relative_path(&root, Path::new(".volum/manifest.json"))?;
-            if let Some(manifest) = read_local_manifest(&manifest_path, "")? {
-                seeded_project_ids = manifest
-                    .assets
-                    .into_iter()
-                    .map(|asset| asset.project_id)
-                    .collect::<HashSet<_>>()
-                    .into_iter()
-                    .collect();
-                seeded_project_ids.sort();
-            }
-        }
-        let mut inner = self.inner.lock().await;
-        let mirror = inner
+        let _sync_guard = self.sync_lock.lock().await;
+        if !self
+            .inner
+            .lock()
+            .await
             .config
             .mirror
-            .as_mut()
-            .ok_or_else(|| "Choose a folder for local project files first".to_string())?;
-        mirror.mode = mode.to_string();
-        if !seeded_project_ids.is_empty() {
-            mirror.selection.project_ids = seeded_project_ids;
+            .as_ref()
+            .is_some_and(|mirror| mirror.enabled)
+        {
+            return Err("Choose a folder for local project files first".into());
         }
-        mirror.last_error = None;
-        persist_config(&path, &inner.config)?;
-        drop(inner);
+        self.update_mirror(None, true, Some(mode.to_string()))
+            .await?;
         Ok(self.mirror_settings().await)
     }
 
@@ -924,6 +957,7 @@ impl RemoteController {
         &self,
         input: MirrorSelectionInput,
     ) -> RemoteResult<RemoteMirrorSettings> {
+        let _sync_guard = self.sync_lock.lock().await;
         let selection = normalized_mirror_selection(input)?;
         let mut inner = self.inner.lock().await;
         let mirror = inner
@@ -940,12 +974,23 @@ impl RemoteController {
 
     async fn sync_mirror(&self) -> RemoteResult<MirrorSyncReport> {
         let _sync_guard = self.sync_lock.lock().await;
+        {
+            let inner = self.inner.lock().await;
+            if inner.config.mode != "remote"
+                || !inner.config.mirror.as_ref().is_some_and(|m| m.enabled)
+            {
+                return Err("Connect to the server and enable local project files first".into());
+            }
+        }
         let result = self.sync_mirror_inner().await;
         let mut inner = self.inner.lock().await;
         if let Some(mirror) = inner.config.mirror.as_mut() {
             match &result {
                 Ok(report) => {
                     mirror.last_sync_at = Some(report.completed_at.clone());
+                    if report.conflicts > 0 {
+                        mirror.last_conflict_at = Some(report.completed_at.clone());
+                    }
                     mirror.last_error = None;
                 }
                 Err(error) => mirror.last_error = Some(error.clone()),
@@ -1017,6 +1062,16 @@ impl RemoteController {
             .iter()
             .map(|asset| asset.id.clone())
             .collect::<HashSet<_>>();
+        let remote_paths = remote
+            .assets
+            .iter()
+            .map(|asset| asset.mirror_path.to_lowercase())
+            .collect::<HashSet<_>>();
+        if remote_paths.len() != remote.assets.len() {
+            return Err(
+                "Several files share a local path. Update the Volum server before syncing.".into(),
+            );
+        }
         let mut report = MirrorSyncReport {
             downloaded: 0,
             uploaded: 0,
@@ -1035,42 +1090,36 @@ impl RemoteController {
                 Some(identity) => identity,
                 None => self.remote_file_identity(&endpoint, &token, asset).await?,
             };
-            let previous_asset = previous_by_id.get(&asset.id);
-            if let Some(previous_asset) =
-                previous_asset.filter(|old| old.mirror_path != asset.mirror_path)
-            {
-                let previous_target = checked_mirror_path(&root, &previous_asset.mirror_path)?;
-                if previous_target.is_file() {
-                    let (old_hash, _) =
-                        mirrored_file_hash(&previous_target, Some(previous_asset)).await?;
-                    if old_hash == previous_asset.content_hash
-                        && identity.content_hash == previous_asset.content_hash
-                        && !target.exists()
+            // A project rename changes the path, not the base revision. Reconcile
+            // edits at the old location first so a failed upload can be retried.
+            let destination = target;
+            let mut target = destination.clone();
+            let mut previous_asset = previous_by_id.get(&asset.id);
+            if let Some(old) = previous_asset.filter(|old| old.mirror_path != asset.mirror_path) {
+                let previous_target = checked_mirror_path(&root, &old.mirror_path)?;
+                let reused = remote_paths.contains(&old.mirror_path.to_lowercase())
+                    && old.mirror_path.to_lowercase() != asset.mirror_path.to_lowercase();
+                if previous_target.is_file() && !reused {
+                    if !destination.exists()
+                        || previous_target
+                            .canonicalize()
+                            .is_ok_and(|path| destination.canonicalize().ok() == Some(path))
                     {
-                        ensure_mirror_parent(&root, &target)?;
-                        tokio::fs::rename(&previous_target, &target)
-                            .await
-                            .map_err(|error| {
-                                format!("Could not move a renamed mirror file: {error}")
-                            })?;
+                        target = previous_target;
                     } else {
-                        preserve_conflict(&root, &previous_target, &previous_asset.mirror_path)
-                            .await?;
+                        preserve_conflict(&root, &previous_target, &old.mirror_path).await?;
                         report.conflicts += 1;
+                        previous_asset = None;
                     }
+                } else {
+                    previous_asset = None;
                 }
             }
-            let previous_hash = previous_asset
-                .filter(|old| old.mirror_path == asset.mirror_path)
-                .map(|old| old.content_hash.as_str());
+            let previous_hash = previous_asset.map(|old| old.content_hash.as_str());
             let mut final_identity = identity;
             let mut local_modified_ns = None;
             if target.is_file() {
-                let (local_hash, verified_ns) = mirrored_file_hash(
-                    &target,
-                    previous_asset.filter(|old| old.mirror_path == asset.mirror_path),
-                )
-                .await?;
+                let (local_hash, verified_ns) = mirrored_file_hash(&target, previous_asset).await?;
                 if local_hash == final_identity.content_hash {
                     local_modified_ns = verified_ns;
                     report.unchanged += 1;
@@ -1081,7 +1130,7 @@ impl RemoteController {
                             &token,
                             asset,
                             &final_identity,
-                            &target,
+                            (&target, Some(&local_hash)),
                             &partials_dir,
                         )
                         .await?;
@@ -1097,15 +1146,11 @@ impl RemoteController {
                         )
                         .await
                     {
-                        Ok(uploaded) => {
+                        Ok(Some(uploaded)) => {
                             final_identity = uploaded;
                             report.uploaded += 1;
                         }
-                        Err(error)
-                            if error.contains("changed")
-                                || error.contains("managed library")
-                                || error.contains("managed") =>
-                        {
+                        Ok(None) => {
                             preserve_conflict(&root, &target, &asset.mirror_path).await?;
                             report.conflicts += 1;
                             final_identity = self
@@ -1114,7 +1159,7 @@ impl RemoteController {
                                     &token,
                                     asset,
                                     &final_identity,
-                                    &target,
+                                    (&target, None),
                                     &partials_dir,
                                 )
                                 .await?;
@@ -1131,7 +1176,7 @@ impl RemoteController {
                             &token,
                             asset,
                             &final_identity,
-                            &target,
+                            (&target, None),
                             &partials_dir,
                         )
                         .await?;
@@ -1144,11 +1189,16 @@ impl RemoteController {
                         &token,
                         asset,
                         &final_identity,
-                        &target,
+                        (&target, None),
                         &partials_dir,
                     )
                     .await?;
                 report.downloaded += 1;
+            }
+            if target != destination {
+                tokio::fs::rename(&target, &destination)
+                    .await
+                    .map_err(|error| format!("Could not move a renamed mirror file: {error}"))?;
             }
             completed_assets.push(LocalMirrorAsset {
                 id: asset.id.clone(),
@@ -1162,10 +1212,10 @@ impl RemoteController {
                 local_modified_ns,
             });
         }
-        for stale in previous_by_id
-            .values()
-            .filter(|asset| !remote_ids.contains(&asset.id))
-        {
+        for stale in previous_by_id.values().filter(|asset| {
+            !remote_ids.contains(&asset.id)
+                && !remote_paths.contains(&asset.mirror_path.to_lowercase())
+        }) {
             let stale_path = checked_mirror_path(&root, &stale.mirror_path)?;
             if !stale_path.is_file() {
                 continue;
@@ -1205,7 +1255,10 @@ impl RemoteController {
         );
         let response = self
             .client
-            .head(validated_url(&endpoint.base_url, &path)?)
+            .request(
+                reqwest::Method::HEAD,
+                validated_url(&endpoint.base_url, &path)?,
+            )?
             .bearer_auth(token)
             .send()
             .await
@@ -1252,9 +1305,10 @@ impl RemoteController {
         token: &str,
         asset: &SyncAsset,
         identity: &RemoteFileIdentity,
-        target: &Path,
+        destination: (&Path, Option<&str>),
         partials_dir: &Path,
     ) -> RemoteResult<RemoteFileIdentity> {
+        let (target, expected_local_hash) = destination;
         let partial = partials_dir.join(format!("{}.part", safe_identifier(&asset.id)?));
         match std::fs::symlink_metadata(&partial) {
             Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
@@ -1285,7 +1339,10 @@ impl RemoteController {
         );
         let mut request = self
             .client
-            .get(validated_url(&endpoint.base_url, &path)?)
+            .request(
+                reqwest::Method::GET,
+                validated_url(&endpoint.base_url, &path)?,
+            )?
             .bearer_auth(token);
         if offset > 0 && offset < identity.byte_size {
             request = request
@@ -1336,6 +1393,16 @@ impl RemoteController {
                 asset.filename
             ));
         }
+        // A slicer may have saved over the file during a slow transfer.
+        if target.exists()
+            && (expected_local_hash.is_none()
+                || Some(hash_path(target).await?.as_str()) != expected_local_hash)
+        {
+            return Err(format!(
+                "{} changed during download. Sync again to reconcile the edits.",
+                asset.filename
+            ));
+        }
         activate_download(&partial, target).await?;
         Ok(RemoteFileIdentity {
             byte_size: downloaded_size,
@@ -1350,7 +1417,7 @@ impl RemoteController {
         asset: &SyncAsset,
         path: &Path,
         expected_hash: &str,
-    ) -> RemoteResult<RemoteFileIdentity> {
+    ) -> RemoteResult<Option<RemoteFileIdentity>> {
         let file = tokio::fs::File::open(path)
             .await
             .map_err(|_| "A locally changed mirror file is unavailable".to_string())?;
@@ -1368,7 +1435,10 @@ impl RemoteController {
         );
         let response = self
             .client
-            .put(validated_url(&endpoint.base_url, &request_path)?)
+            .request(
+                reqwest::Method::PUT,
+                validated_url(&endpoint.base_url, &request_path)?,
+            )?
             .bearer_auth(token)
             .header(reqwest::header::IF_MATCH, format!("\"{expected_hash}\""))
             .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
@@ -1383,6 +1453,15 @@ impl RemoteController {
             .await
             .map_err(|_| "The server returned an unreadable upload response".to_string())?;
         if !status.is_success() {
+            // Only linked originals are permanently read-only. For a stale
+            // revision or temporary failure keep the edit where it is until
+            // the next manifest can be reconciled against the new server hash.
+            if status == reqwest::StatusCode::CONFLICT
+                && serde_json::from_slice::<serde_json::Value>(&bytes)
+                    .is_ok_and(|value| value["error"]["code"] == "managed_asset_required")
+            {
+                return Ok(None);
+            }
             return Err(api_error_message(
                 &bytes,
                 "The server rejected the changed mirror file",
@@ -1396,27 +1475,36 @@ impl RemoteController {
             .ok_or_else(|| "The server omitted the uploaded file hash".to_string())?
             .to_string();
         let byte_size = value["byteSize"].as_u64().unwrap_or(byte_size);
-        Ok(RemoteFileIdentity {
+        Ok(Some(RemoteFileIdentity {
             byte_size,
             content_hash,
-        })
+        }))
     }
 
-    async fn mirrored_asset_path(&self, asset_id: &str) -> RemoteResult<PathBuf> {
-        let mirror = self
-            .inner
-            .lock()
-            .await
-            .config
+    async fn local_mirror(&self) -> RemoteResult<Option<(PathBuf, LocalMirrorManifest)>> {
+        let config = self.inner.lock().await.config.clone();
+        let server = config
+            .remote
+            .filter(|_| config.mode == "remote")
+            .ok_or("Connect this Desktop to a Volum server first")?;
+        let mirror = config
             .mirror
-            .clone()
-            .filter(|value| value.enabled)
-            .ok_or_else(|| "Enable and synchronize the managed mirror first".to_string())?;
+            .filter(|mirror| mirror.enabled)
+            .ok_or("No local project-files folder is enabled")?;
         let root = PathBuf::from(mirror.path)
             .canonicalize()
             .map_err(|_| "The mirror folder is unavailable".to_string())?;
         let manifest_path = checked_relative_path(&root, Path::new(".volum/manifest.json"))?;
-        let manifest = read_local_manifest(&manifest_path, "")?
+        Ok(
+            read_local_manifest(&manifest_path, &server.server_id)?
+                .map(|manifest| (root, manifest)),
+        )
+    }
+
+    async fn mirrored_asset_path(&self, asset_id: &str) -> RemoteResult<PathBuf> {
+        let (root, manifest) = self
+            .local_mirror()
+            .await?
             .ok_or_else(|| "Synchronize the managed mirror before opening files".to_string())?;
         let asset = manifest
             .assets
@@ -1431,20 +1519,7 @@ impl RemoteController {
     }
 
     async fn mirrored_assets(&self) -> RemoteResult<Vec<MirroredAsset>> {
-        let mirror = self
-            .inner
-            .lock()
-            .await
-            .config
-            .mirror
-            .clone()
-            .filter(|value| value.enabled)
-            .ok_or_else(|| "No managed mirror is enabled".to_string())?;
-        let root = PathBuf::from(mirror.path)
-            .canonicalize()
-            .map_err(|_| "The mirror folder is unavailable".to_string())?;
-        let manifest_path = checked_relative_path(&root, Path::new(".volum/manifest.json"))?;
-        let Some(manifest) = read_local_manifest(&manifest_path, "")? else {
+        let Some((root, manifest)) = self.local_mirror().await? else {
             return Ok(Vec::new());
         };
         Ok(manifest
@@ -1466,20 +1541,7 @@ impl RemoteController {
     }
 
     async fn mirrored_projects(&self) -> RemoteResult<Vec<MirroredProject>> {
-        let mirror = self
-            .inner
-            .lock()
-            .await
-            .config
-            .mirror
-            .clone()
-            .filter(|value| value.enabled)
-            .ok_or_else(|| "No local project-files folder is enabled".to_string())?;
-        let root = PathBuf::from(mirror.path)
-            .canonicalize()
-            .map_err(|_| "The local project-files folder is unavailable".to_string())?;
-        let manifest_path = checked_relative_path(&root, Path::new(".volum/manifest.json"))?;
-        let Some(manifest) = read_local_manifest(&manifest_path, "")? else {
+        let Some((root, manifest)) = self.local_mirror().await? else {
             return Ok(Vec::new());
         };
         let mut projects = HashMap::<String, MirroredProject>::new();
@@ -1573,7 +1635,10 @@ pub async fn remote_binary_request(
     let (endpoint, token) = controller.endpoint_and_token().await?;
     let response = controller
         .client
-        .get(validated_url(&endpoint.base_url, &path)?)
+        .request(
+            reqwest::Method::GET,
+            validated_url(&endpoint.base_url, &path)?,
+        )?
         .bearer_auth(token)
         .send()
         .await
@@ -1653,7 +1718,7 @@ pub async fn remote_upload_file(
     }
     let response = controller
         .client
-        .post(url)
+        .request(reqwest::Method::POST, url)?
         .bearer_auth(token)
         .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
         .header(reqwest::header::CONTENT_LENGTH, byte_size)
@@ -1728,7 +1793,7 @@ pub async fn remote_upload_photo(
     }
     let response = controller
         .client
-        .post(url)
+        .request(reqwest::Method::POST, url)?
         .bearer_auth(token)
         .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
         .header(reqwest::header::CONTENT_LENGTH, byte_size)
@@ -1958,93 +2023,6 @@ pub fn local_library_retired(data_dir: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn validate_base_url(value: &str) -> RemoteResult<String> {
-    let url = reqwest::Url::parse(value.trim())
-        .map_err(|_| "The Volum server address is invalid".to_string())?;
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || url.path() != "/"
-        || url.host_str().is_none()
-    {
-        return Err("The Volum server address must contain only an http(s) origin".into());
-    }
-    let host = url.host_str().unwrap_or_default();
-    if url.scheme() == "http" && !is_private_transport_host(host) {
-        let port = url.port_or_known_default().unwrap_or(43821);
-        let addresses = (host, port)
-            .to_socket_addrs()
-            .map_err(|_| "The private Volum server address could not be resolved".to_string())?
-            .collect::<Vec<_>>();
-        if addresses.is_empty()
-            || addresses
-                .iter()
-                .any(|address| !is_private_transport_ip(address.ip()))
-        {
-            return Err(
-                "Plain HTTP Volum connections are allowed only on private networks or VPNs".into(),
-            );
-        }
-    }
-    Ok(url.origin().ascii_serialization())
-}
-
-fn validated_url(base_url: &str, path: &str) -> RemoteResult<reqwest::Url> {
-    let base_url = validate_base_url(base_url)?;
-    if !path.starts_with('/') || path.starts_with("//") || path.contains(['\\', '\r', '\n']) {
-        return Err("The remote request path is invalid".into());
-    }
-    reqwest::Url::parse(&base_url)
-        .and_then(|base| base.join(path))
-        .map_err(|_| "The remote request path is invalid".into())
-}
-
-fn is_private_transport_host(host: &str) -> bool {
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    match host.parse::<IpAddr>() {
-        Ok(IpAddr::V4(ip)) => {
-            let octets = ip.octets();
-            ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                || (octets[0] == 100 && (64..=127).contains(&octets[1]))
-        }
-        Ok(IpAddr::V6(ip)) => {
-            let segments = ip.segments();
-            ip.is_loopback()
-                || ip.is_unique_local()
-                || ip.is_unicast_link_local()
-                || (segments[0] == 0xfd7a && segments[1] == 0x115c && segments[2] == 0xa1e0)
-        }
-        Err(_) => {
-            host.eq_ignore_ascii_case("localhost")
-                || host.ends_with(".local")
-                || host.ends_with(".ts.net")
-        }
-    }
-}
-
-fn is_private_transport_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let octets = ip.octets();
-            ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                || (octets[0] == 100 && (64..=127).contains(&octets[1]))
-        }
-        IpAddr::V6(ip) => {
-            let segments = ip.segments();
-            ip.is_loopback()
-                || ip.is_unique_local()
-                || ip.is_unicast_link_local()
-                || (segments[0] == 0xfd7a && segments[1] == 0x115c && segments[2] == 0xa1e0)
-        }
-    }
-}
-
 fn friendly_network_error(error: reqwest::Error) -> String {
     if error.is_timeout() {
         "The Volum server did not respond in time".into()
@@ -2206,7 +2184,7 @@ fn read_local_manifest(path: &Path, server_id: &str) -> RemoteResult<Option<Loca
     if manifest.format_version != 1 {
         return Err("The local mirror manifest uses an unsupported format".into());
     }
-    if !server_id.is_empty() && manifest.server_id != server_id {
+    if manifest.server_id != server_id {
         return Err("This mirror folder belongs to a different Volum server".into());
     }
     Ok(Some(manifest))
@@ -2625,6 +2603,7 @@ mod tests {
                         ..MirrorSelection::default()
                     },
                     last_sync_at: None,
+                    last_conflict_at: None,
                     last_error: None,
                 }),
                 retired_local: None,
@@ -2637,9 +2616,10 @@ mod tests {
         assert_eq!(initial.downloaded, 1);
         assert_eq!(initial.total_assets, 1);
         assert_eq!(initial.conflicts, 0);
-        let local_manifest = read_local_manifest(&mirror.join(".volum/manifest.json"), "")
-            .unwrap()
-            .unwrap();
+        let local_manifest =
+            read_local_manifest(&mirror.join(".volum/manifest.json"), &paired.server_id)
+                .unwrap()
+                .unwrap();
         let mirrored = local_manifest
             .assets
             .iter()
@@ -2655,9 +2635,10 @@ mod tests {
         assert_eq!(upload.conflicts, 0);
         assert_eq!(std::fs::read(&canonical_path).unwrap(), local_edit);
 
-        let after_upload = read_local_manifest(&mirror.join(".volum/manifest.json"), "")
-            .unwrap()
-            .unwrap();
+        let after_upload =
+            read_local_manifest(&mirror.join(".volum/manifest.json"), &paired.server_id)
+                .unwrap()
+                .unwrap();
         let uploaded_hash = after_upload
             .assets
             .iter()

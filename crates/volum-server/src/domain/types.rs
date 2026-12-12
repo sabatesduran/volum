@@ -225,43 +225,6 @@ pub struct ModelDetail {
     pub collection_ids: Vec<String>,
     pub tags: Vec<Tag>,
     pub estimate: Option<CostEstimate>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub web_source: Option<WebSource>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WebSourcePreview {
-    pub provider: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub remote_id: Option<String>,
-    pub canonical_url: String,
-    pub title: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub creator: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub license: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub image_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub filament_grams: Option<f64>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WebSource {
-    pub id: String,
-    #[serde(flatten)]
-    pub preview: WebSourcePreview,
-    pub status: String,
-    pub root_id: Option<String>,
-    pub relative_path: Option<String>,
-    pub model_id: Option<String>,
-    pub fetched_at: String,
-    pub created_at: String,
-    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -282,7 +245,6 @@ pub struct ModelQuery {
     pub duplicate_kind: Option<String>,
     pub library_id: Option<String>,
     pub parse_status: Option<String>,
-    pub has_web_source: Option<bool>,
     pub min_asset_count: Option<i64>,
     pub max_asset_count: Option<i64>,
     pub trashed: Option<bool>,
@@ -515,6 +477,10 @@ pub struct CostEstimate {
     pub source: String,
     pub cost_per_piece_minor: Option<f64>,
     pub batch_cost_minor: Option<f64>,
+}
+
+pub(crate) fn valid_estimate_source(source: &str) -> bool {
+    matches!(source, "manual" | "file" | "3mf" | "volume")
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -1,22 +1,14 @@
+import { PromiseCache } from "@volum/shared/cache";
 import { api } from "./tauri/api";
 
-const viewerPayloads = new Map<string, Promise<ArrayBuffer>>();
+const viewerPayloads = new PromiseCache<ArrayBuffer>(4, {
+  maximumBytes: 128 * 1024 * 1024,
+  byteSize: (buffer) => buffer.byteLength,
+});
 
 export function cachedViewerPayload(assetId: string, plateIndex?: number, revision = "") {
   const key = `${assetId}:${plateIndex ?? "all"}:${revision}`;
-  const cached = viewerPayloads.get(key);
-  if (cached) {
-    viewerPayloads.delete(key);
-    viewerPayloads.set(key, cached);
-    return cached;
-  }
-  const request = api.viewerMesh(assetId, plateIndex).catch((error) => {
-    viewerPayloads.delete(key);
-    throw error;
-  });
-  viewerPayloads.set(key, request);
-  while (viewerPayloads.size > 4) viewerPayloads.delete(viewerPayloads.keys().next().value!);
-  return request;
+  return viewerPayloads.get(key, () => api.viewerMesh(assetId, plateIndex));
 }
 
 export function clearCachedViewerPayloads() {

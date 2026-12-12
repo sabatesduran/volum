@@ -13,8 +13,8 @@ settingGroups:
       PRODUCT_NAME: Volum
       PRODUCT_BUNDLE_IDENTIFIER: com.dsd.volum.companion
       DEVELOPMENT_TEAM: $(APPLE_DEVELOPMENT_TEAM)
-      CURRENT_PROJECT_VERSION: 3
-      MARKETING_VERSION: 0.3.0
+      CURRENT_PROJECT_VERSION: 4
+      MARKETING_VERSION: 0.4.0
 targetTemplates:
   app:
     type: application
@@ -99,8 +99,8 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        CFBundleShortVersionString: 0.3.0
-        CFBundleVersion: "3"
+        CFBundleShortVersionString: 0.4.0
+        CFBundleVersion: "4"
     entitlements:
       path: volum-companion_iOS/volum-companion_iOS.entitlements
     scheme:

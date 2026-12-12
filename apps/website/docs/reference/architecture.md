@@ -52,7 +52,7 @@ Pairing and identity routes are outside `/api/v1`; library routes require a pair
 
 ## Mobile boundary
 
-The mobile React UI uses a Tauri Rust transport. That transport accepts trusted HTTPS and HTTP only for private IPs, link-local/Tailscale ranges, or hostnames that resolve entirely to private addresses. It disables redirects and returns typed JSON or bounded binary data.
+The mobile React UI uses a Tauri Rust transport. Both native clients use `crates/volum-transport` to check HTTP destinations at connection time. That transport accepts trusted HTTPS and HTTP only for private IPs, link-local/Tailscale ranges, or hostnames that resolve entirely to private addresses. It disables redirects and returns typed JSON or bounded binary data.
 
 After a QR scan, Tailscale and HTTPS payloads attempt identity verification and pairing automatically. If that attempt fails, the user can review or edit the advertised origin and retry; private HTTP always requires explicit confirmation that the LAN or VPN is trusted. The client verifies `/identity` before sending a one-time secret. Native Rust stores the device token in an AES-256-GCM vault whose key is protected by iOS Keychain or Android Keystore; the vault key never enters JavaScript. Sanitized snapshots and media caches are stored separately for offline use.
 

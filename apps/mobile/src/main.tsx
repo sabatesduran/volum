@@ -8,10 +8,14 @@ import { retryCompanionQuery } from "./lib/transport";
 import "@volum/design/tokens.css";
 import "@volum/design/primitives.css";
 import "./styles.css";
+import { installMobileBack } from "./lib/mobileBack";
+
+installMobileBack();
 
 const queryClient = new QueryClient({
   defaultOptions: {
-    queries: { staleTime: 15_000, retry: retryCompanionQuery, refetchOnWindowFocus: true }
+    // IndexedDB and a LAN-only NAS can still be available in airplane mode.
+    queries: { networkMode: "always", staleTime: 15_000, retry: retryCompanionQuery, refetchOnWindowFocus: true }
   }
 });
 installQueryLifecycle(queryClient);

@@ -2,8 +2,8 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { CompanionClient, type CompanionTransport } from "@volum/companion-api/client";
 import type {
-  AssemblyStep, BackupArchive, BackupDestination, BackupDestinationInput, BackupRun, Collection, CustomFieldDefinition, DuplicateGroup, DuplicateStats, Folder, LibraryRoot, Material, ModelDetail, ModelQuery, ModelSummary,
-  BackendConnectionStatus, CompanionPairingInfo, CompanionStatus, ConfiguredSlicer, ConsolidationPreview, InboxImportResult, LibraryAssetCandidate, LibraryMigrationPreflight, ManagedLibraryStatus, MirroredAsset, MirroredProject, MirrorSyncReport, Page, PendingLibraryMigration, PreparedRestore, PreviewPayload, ProjectBomItem, ProjectDocumentation, ProjectPackagePreview, ProjectPhoto, RelatedModel, RemoteMirrorSelection, RemoteMirrorSettings, SavedSearch, ScanStatus, SlicerApplication, SmartCollectionRule, Tag, WebSource, WebSourcePreview
+  AssemblyStep, BackupArchive, BackupDestination, BackupDestinationInput, BackupRun, Collection, CustomFieldDefinition, DuplicateGroup, DuplicateStats, Folder, LibraryRoot, Material, ModelDetail, ModelQuery, ModelSummary, NurbProject, NurbSources,
+  BackendConnectionStatus, CompanionPairingInfo, CompanionStatus, ConfiguredSlicer, ConsolidationPreview, InboxImportResult, LibraryAssetCandidate, LibraryMigrationPreflight, ManagedLibraryStatus, MirroredAsset, MirroredProject, MirrorSyncReport, Page, PendingLibraryMigration, PreparedRestore, PreviewPayload, ProjectBomItem, ProjectDocumentation, ProjectPackagePreview, ProjectPhoto, RelatedModel, RemoteMirrorSelection, RemoteMirrorSettings, SavedSearch, ScanStatus, SlicerApplication, SmartCollectionRule, Tag
 } from "../../types";
 import { mockInvoke } from "./mock";
 
@@ -120,8 +120,16 @@ export async function rollbackLibraryMigration(nasStopped: boolean): Promise<Bac
   return status;
 }
 
-export function remoteServerStatus(): Promise<{ serverId: string; libraryRevision: string; projectCount: number }> {
-  return remoteJson("/api/v1/status");
+export async function remoteServerStatus() {
+  const expected = connectionStatus?.serverId;
+  const status = await remoteJson<{
+    serverId: string;
+    libraryRevision: string;
+    projectCount: number;
+    capabilities?: { organizationWrites: boolean; photoUploads: boolean };
+  }>("/api/v1/status");
+  if (status.serverId !== expected) throw new Error("The configured address belongs to a different Volum server.");
+  return status;
 }
 
 type RemoteMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -255,16 +263,14 @@ const localApi = {
   cancelThumbnail: (assetId: string) => command<void>("cancel_thumbnail_request", { assetId }),
   clearPreviewCache: () => command<void>("clear_preview_cache"),
   preferences: () => command<Record<string, string>>("get_preferences"),
+  nurbSources: () => command<NurbSources>("get_nurb_sources"),
+  nurbProjects: () => command<NurbProject[]>("list_nurb_projects"),
+  nurbPreview: (id: string) => command<ArrayBuffer>("get_nurb_preview", { id }),
   slicers: (customApps: ConfiguredSlicer[] = []) => command<SlicerApplication[]>("list_slicer_apps", { customApps }),
   savePreference: (key: string, value: string) => command<void>("save_preference", { key, value }),
   setMenuBarEnabled: (enabled: boolean) => command<boolean>("set_menu_bar_enabled", { enabled }),
   openAsset: (assetId: string, appPath?: string) => command<void>("open_asset", { assetId, appPath }),
   openExternal: (url: string) => command<void>("open_external_url", { url }),
-  previewWebSource: (url: string) => command<WebSourcePreview>("preview_web_source", { url }),
-  webSources: () => command<WebSource[]>("list_web_sources"),
-  saveWebSource: (preview: WebSourcePreview) => command<WebSource>("save_web_source", { preview }),
-  deleteWebSource: (sourceId: string) => command<void>("delete_web_source", { sourceId }),
-  attachWebSource: (sourceId: string, localPath: string) => command<WebSource>("attach_web_source_file", { sourceId, localPath }),
   revealAsset: (assetId: string) => command<void>("reveal_asset", { assetId }),
   exportMetadata: (path: string) => command<void>("export_metadata", { path }),
   exportDiagnostics: (path: string, redactPaths = true) => command<void>("export_diagnostics", { path, redactPaths }),
@@ -283,7 +289,7 @@ const localApi = {
   setCompanionEnabled: (enabled: boolean) => command<CompanionStatus>("set_companion_enabled", { enabled }),
   setCompanionOrganizationWrites: (enabled: boolean) => command<CompanionStatus>("set_companion_organization_writes", { enabled }),
   setCompanionPhotoUploads: (enabled: boolean) => command<CompanionStatus>("set_companion_photo_uploads", { enabled }),
-  setCompanionNetwork: (mode: "embedded-tailscale" | "system-tailscale" | "custom", bindAddress?: string, publicUrl?: string, tailnetHostname?: string) => command<CompanionStatus>("set_companion_network", { mode, bindAddress, publicUrl, tailnetHostname }),
+  setCompanionNetwork: (mode: CompanionStatus["networkMode"], bindAddress?: string, publicUrl?: string, tailnetHostname?: string) => command<CompanionStatus>("set_companion_network", { mode, bindAddress, publicUrl, tailnetHostname }),
   beginCompanionTailnetSignIn: (hostname?: string, authKey?: string) => command<CompanionStatus>("begin_companion_tailnet_sign_in", { hostname, authKey }),
   signOutCompanionTailnet: () => command<CompanionStatus>("sign_out_companion_tailnet"),
   createCompanionPairing: () => command<CompanionPairingInfo>("create_companion_pairing"),
@@ -401,7 +407,6 @@ const remoteApi: Partial<Record<keyof typeof localApi, (...args: any[]) => any>>
   relatedModels: (modelId: string) => remoteJson<RelatedModel[]>(`/api/v1/projects/${encodeURIComponent(modelId)}/related`),
   duplicateStats: () => remoteJson<DuplicateStats>("/api/v1/duplicates/stats"),
   duplicateGroups: (offset = 0, limit = 48) => remoteJson<Page<DuplicateGroup>>(`/api/v1/duplicates${queryString({ offset, limit })}`),
-  webSources: () => remoteJson<WebSource[]>("/api/v1/web-sources"),
   materials: () => remoteJson<Material[]>("/api/v1/materials"),
   saveMaterial: (input: Partial<Material> & Pick<Material, "name" | "materialType" | "spoolPriceMinor" | "currency" | "spoolWeightG">) => remoteJson<Material>("/api/v1/materials", "POST", input),
   saveEstimate: async (input: Record<string, unknown>) => {
@@ -450,9 +455,10 @@ const remoteBlocked = new Set<keyof typeof localApi>([
   "mergeProjects", "splitProject", "setProjectPrimary", "dismissDuplicate", "cleanupDuplicate",
   "preview", "clearPreviewCache", "exportMetadata", "exportDiagnostics", "backupDestinations",
   "saveBackupDestination", "deleteBackupDestination", "testBackupDestination", "runBackup", "backupRuns",
+  "nurbSources", "nurbProjects", "nurbPreview",
   "backupArchives", "prepareRestoreFromPath", "prepareRestoreFromDestination", "commitPreparedRestore",
   "cancelPreparedRestore", "setCompanionEnabled", "setCompanionOrganizationWrites", "createCompanionPairing",
-  "revokeCompanionDevice", "previewWebSource", "saveWebSource", "deleteWebSource", "attachWebSource"
+  "revokeCompanionDevice"
 ]);
 
 // These commands deliberately remain local while browsing a remote library.

@@ -23,7 +23,7 @@ export function QrScannerOverlay({
   return <div className="barcode-scanner-overlay" role="dialog" aria-modal="true" aria-labelledby="barcode-scanner-title">
     <header>
       <span><QrCode />{t("QR scanner")}</span>
-      <button className="round-button" aria-label={t("Cancel scan")} onClick={onCancel}><X /></button>
+      <button className="round-button" data-mobile-back aria-label={t("Cancel scan")} onClick={onCancel}><X /></button>
     </header>
     <div className="barcode-scanner-frame" aria-hidden="true"><i /><i /><i /><i /></div>
     <footer>

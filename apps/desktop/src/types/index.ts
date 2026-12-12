@@ -1,7 +1,35 @@
-export type ViewId = "library" | "recent" | "favorites" | "duplicates" | "web" | "folders" | "collections" | "saved" | "trash" | "settings";
+export type ViewId = "library" | "recent" | "favorites" | "duplicates" | "folders" | "collections" | "saved" | "trash" | "settings";
 export type Density = "comfortable" | "compact" | "large";
 export type Theme = "system" | "light" | "dark";
 export type LanguagePreference = "system" | "en" | "ca" | "es";
+
+export interface NurbFolder {
+  path: string;
+  name: string;
+  parts: string[];
+  models: Array<{
+    id: string;
+    name: string;
+    assetId?: string | null;
+    extension?: string | null;
+    modifiedAt?: string | null;
+  }>;
+}
+
+export interface NurbSources {
+  appPath?: string | null;
+  databasePath?: string | null;
+  syncFolder?: string | null;
+  folders: NurbFolder[];
+}
+
+export interface NurbProject {
+  id: string;
+  addedAt: string;
+  modifiedAt: string;
+  name: string;
+  parts: Array<{ name: string; previewId?: string | null }>;
+}
 
 export interface LibraryRoot {
   id: string;
@@ -217,30 +245,6 @@ export interface ModelDetail extends ModelSummary {
   collectionIds: string[];
   tags: Tag[];
   estimate?: CostEstimate;
-  webSource?: WebSource;
-}
-
-export interface WebSourcePreview {
-  provider: "makerworld" | "printables";
-  remoteId?: string;
-  canonicalUrl: string;
-  title: string;
-  creator?: string;
-  description?: string;
-  license?: string;
-  imageUrl?: string;
-  filamentGrams?: number;
-}
-
-export interface WebSource extends WebSourcePreview {
-  id: string;
-  status: "saved" | "importing" | "imported";
-  rootId?: string;
-  relativePath?: string;
-  modelId?: string;
-  fetchedAt: string;
-  createdAt: string;
-  updatedAt: string;
 }
 
 export interface SmartCollectionRule {
@@ -252,7 +256,7 @@ export interface SmartCollectionRule {
   availability?: "available" | "offline";
 }
 
-export type QueryRuleField = "text" | "folder" | "library" | "tag" | "format" | "availability" | "favorite" | "webSource" | "parseStatus" | "duplicate" | "added" | "modified" | "opened" | "fileCount" | "width" | "depth" | "height" | "custom";
+export type QueryRuleField = "text" | "folder" | "library" | "tag" | "format" | "availability" | "favorite" | "parseStatus" | "duplicate" | "added" | "modified" | "opened" | "fileCount" | "width" | "depth" | "height" | "custom";
 export type QueryRuleOperator = "is" | "isNot" | "before" | "after" | "on" | "greaterThan" | "lessThan" | "atLeast" | "atMost";
 
 export interface QueryRule {
@@ -352,7 +356,7 @@ export interface CostEstimate {
   materialId?: string;
   plasticG: number;
   quantity: number;
-  source: "file" | "web" | "volume" | "manual";
+  source: "file" | "3mf" | "volume" | "manual";
   costPerPieceMinor?: number;
   batchCostMinor?: number;
 }
@@ -429,7 +433,6 @@ export interface PreparedRestore {
     models: number;
     collections: number;
     tags: number;
-    webSources: number;
   };
 }
 
@@ -451,7 +454,6 @@ export interface ModelQuery {
   duplicateKind?: "exact" | "geometry" | "any";
   libraryId?: string;
   parseStatus?: string;
-  hasWebSource?: boolean;
   minAssetCount?: number;
   maxAssetCount?: number;
   trashed?: boolean;
@@ -493,7 +495,7 @@ export interface CompanionStatus {
   devices: CompanionDevice[];
   organizationWrites: boolean;
   photoUploads: boolean;
-  networkMode: "embedded-tailscale" | "system-tailscale" | "custom";
+  networkMode: "embedded-tailscale" | "system-tailscale" | "cloudflare-tunnel" | "custom";
   bindAddress?: string;
   publicUrl?: string;
   tailnetAvailable: boolean;
@@ -606,5 +608,6 @@ export interface RemoteMirrorSettings extends RemoteMirrorSelection {
   path?: string;
   mode: "all" | "selected";
   lastSyncAt?: string;
+  lastConflictAt?: string;
   lastError?: string;
 }

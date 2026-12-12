@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  PHOTO_ROOM_FORMATS,
   clampPhotoRoomDocument,
   createPhotoRoomDocument,
   photoRoomCameraFitDistance,
   photoRoomFormat,
+  photoRoomGradientLine,
   photoRoomModelOrientation,
   photoRoomRotationFromDrag,
+  photoRoomStageSize,
   photoRoomTextRotationFromPointer,
   photoRoomTextScaleFromPointer,
   photoRoomTextTransformFromGesture,
@@ -23,6 +26,26 @@ describe("photo room document", () => {
   it("provides social-ready format dimensions", () => {
     expect(photoRoomFormat("square")).toMatchObject({ width: 1080, height: 1080 });
     expect(photoRoomFormat("story")).toMatchObject({ width: 1080, height: 1920 });
+  });
+
+  it.each(PHOTO_ROOM_FORMATS)("fits $id into the available space without changing its aspect ratio", (format) => {
+    for (const available of [{ width: 366, height: 304 }, { width: 366, height: 590 }, { width: 652, height: 664 }]) {
+      const { width, height, scale } = photoRoomStageSize(format, available);
+      expect(width / height).toBeCloseTo(format.width / format.height);
+      expect(Math.max(width / available.width, height / available.height)).toBeCloseTo(1);
+      expect(width).toBeCloseTo(format.width * scale);
+      expect(height).toBeCloseTo(format.height * scale);
+    }
+  });
+
+  it("uses the same gradient direction and endpoints as CSS on a portrait canvas", () => {
+    const format = photoRoomFormat("story");
+    expect(photoRoomGradientLine(format, 0)).toEqual([540, 1920, 540, 0]);
+    const [x0, y0, x1, y1] = photoRoomGradientLine(format, 135);
+    expect(x0).toBeCloseTo(-210);
+    expect(y0).toBeCloseTo(210);
+    expect(x1).toBeCloseTo(1290);
+    expect(y1).toBeCloseTo(1710);
   });
 
   it("clamps transforms into editable limits", () => {

@@ -32,12 +32,14 @@ Check out the release tag you intend to run rather than an arbitrary development
 Create `.env` beside `compose.yaml`:
 
 ```dotenv
-VOLUM_PUBLIC_URL=http://volum-nas.example.ts.net:43821
+VOLUM_PUBLIC_URL=http://100.64.0.10:43821
 VOLUM_ADMIN_PASSWORD=
 VOLUM_PRINT_PAIRING=false
 VOLUM_ORGANIZATION_WRITES=true
 VOLUM_PHOTO_UPLOADS=true
 ```
+
+Replace the sample IP with the host address. For a [Cloudflare Tunnel](./networking#cloudflare-tunnel) on the same machine, set `VOLUM_PUBLISH_IP=127.0.0.1` and use the public HTTPS origin for `VOLUM_PUBLIC_URL`.
 
 Fill the blank password value with a private value of at least 12 characters before starting Compose.
 
@@ -93,7 +95,7 @@ On first startup, `volumd` creates:
 1. Open `VOLUM_PUBLIC_URL` in a browser.
 2. Sign in with `VOLUM_ADMIN_PASSWORD`.
 3. Select **Pair device**.
-4. Scan the displayed QR code in Volum on mobile, or open **Desktop → Settings → Advanced → Library hosting**, select **Connect to a Volum server…**, and paste the pairing data.
+4. Scan the displayed QR code in Volum on mobile, or open **Desktop → Settings → Advanced → Library hosting**, choose **Connect…** next to **Connect to a Volum server**, and paste the pairing data.
 5. Confirm that the new device appears under **Paired devices**.
 
 The QR code expires after five minutes and works once. The administrator can revoke any device immediately from the same page.

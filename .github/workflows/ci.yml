@@ -164,6 +164,7 @@ jobs:
           cache: npm
           cache-dependency-path: apps/website/package-lock.json
       - run: npm ci
+      - run: npm test
       - run: npm run build
 
   server-image:
@@ -239,8 +240,10 @@ jobs:
             packages/viewer; do
             npm audit --prefix "$package" --audit-level=high
           done
-      - uses: EmbarkStudios/cargo-deny-action@v2.1.1
+      # cargo-deny 0.22 supports the parent-specific advisory exceptions in deny.toml.
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
+          rust-version: "1.99.1"
           command: check advisories bans licenses sources
 
   rust:

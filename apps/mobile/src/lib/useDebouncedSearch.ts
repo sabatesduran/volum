@@ -17,6 +17,10 @@ export function useDebouncedSearch(initial = "") {
       setValue(next);
       if (!next.trim()) setQuery("");
     },
+    replace(next: string) {
+      setValue(next);
+      setQuery(next.trim());
+    },
     submit: () => setQuery(value.trim()),
   };
 }

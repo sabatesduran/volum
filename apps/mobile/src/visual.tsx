@@ -5,10 +5,11 @@ import { createRoot } from "react-dom/client";
 import { useState } from "react";
 import { CompanionApp, PairingScreen } from "./App";
 import { LocalStlPreviewScreen } from "./features/upload/LocalStlPreviewScreen";
-import { demoCredential } from "./lib/demo";
+import { demoCredential, demoJsonResponse } from "./lib/demo";
 import { resolveLanguage, setLanguage } from "./lib/i18n";
 import { markOriginVerified } from "./lib/transport";
-import { visualCredential, visualJsonResponse, visualLocalStlEnvelope, visualMediaEnvelope } from "./visualFixtures";
+import { visualCredential, visualJsonResponse, visualLocalStlEnvelope, visualMediaEnvelope, visualStatus } from "./visualFixtures";
+import type { NurbLibrary } from "./types";
 import "@volum/design/tokens.css";
 import "@volum/design/primitives.css";
 import "./styles.css";
@@ -25,6 +26,25 @@ const fixtureModel = parameters.get("model") ?? "benchy";
 const mediaRequests = new Map<string, number>();
 if (language) setLanguage(resolveLanguage(language));
 
+function libraryFixture(path: string) {
+  if (!parameters.has("nurb")) return visualJsonResponse(path);
+  if (path === "/api/v1/status") return { ...visualStatus, projectCount: 4, capabilities: { ...visualStatus.capabilities, nurbProjects: true } };
+  if (path === "/api/v1/nurb/projects") return {
+    databaseUnavailable: false,
+    projects: [{
+      id: "n1", name: "Gearbox", addedAt: "2026-10-28", modifiedAt: "2026-11-02",
+      parts: [{ name: "Plate" }, { name: "Pinion", previewId: "render" }],
+    }],
+    folders: [
+      { id: "f1", name: "Workshop tools", parts: ["handle"], models: [
+        { id: "project-nasa-wrench", assetId: "asset-nasa-wrench", name: "NASA ISS Ratchet Wrench", extension: "stl", modifiedAt: "2026-10-26" },
+      ] },
+      { id: "f2", name: "Clips", parts: ["spring"], models: [] },
+    ],
+  } satisfies NurbLibrary;
+  return demoJsonResponse(path);
+}
+
 mockIPC((command, payload) => {
   if (command === "plugin:app|version") return packageVersion;
   if (command === "plugin:barcode-scanner|request_permissions") return { camera: "granted" };
@@ -33,7 +53,7 @@ mockIPC((command, payload) => {
   if (command === "companion_json_request") {
     if (connectionOffline) throw new Error("Could not reach the Volum server through the selected network.");
     const request = (payload as { request?: { path?: string } } | undefined)?.request;
-    const data = visualJsonResponse(request?.path ?? "");
+    const data = libraryFixture(request?.path ?? "");
     return data === undefined
       ? { status: 404, contentType: "application/json", body: JSON.stringify({ error: { code: "not_found", message: "Visual fixture not found." } }) }
       : { status: 200, contentType: "application/json", body: JSON.stringify(data) };

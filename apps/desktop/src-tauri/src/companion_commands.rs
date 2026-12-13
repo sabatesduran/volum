@@ -33,6 +33,14 @@ pub async fn set_companion_photo_uploads(
 }
 
 #[tauri::command]
+pub async fn set_companion_share_nurb(
+    enabled: bool,
+    controller: State<'_, CompanionController>,
+) -> Result<CompanionStatus, String> {
+    controller.set_share_nurb(enabled).await
+}
+
+#[tauri::command]
 pub async fn set_companion_network(
     mode: String,
     bind_address: Option<String>,

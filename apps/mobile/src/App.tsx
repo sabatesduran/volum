@@ -160,7 +160,6 @@ export function CompanionApp({ credential, initialProjectId, onInitialProjectOpe
   const [tab, setTab] = useState<Tab>("library");
   const [projectId, setProjectId] = useState<string | undefined>(initialProjectId);
   const [returnView, setReturnView] = useState<LibraryView>();
-  const [collectionId, setCollectionId] = useState<string>();
   const [checkingIdentity, setCheckingIdentity] = useState(false);
   const visible = useSyncExternalStore(focusManager.subscribe, () => focusManager.isFocused());
   const pollServer = visible && !isDemoCredential(credential);
@@ -254,6 +253,7 @@ export function CompanionApp({ credential, initialProjectId, onInitialProjectOpe
   const canUploadPhotos = connected && Boolean(status.data?.capabilities.photoUploads);
   if (projectId) return <Suspense fallback={<ScreenFallback />}>
     <ProjectDetailScreen key={projectId} credential={credential} id={projectId} connected={connected}
+      preferredFormat={returnView?.openedId === projectId ? returnView.filters.format : undefined}
       canWrite={canWrite} photosEnabled={canUploadPhotos}
       filesEnabled={connected && Boolean(status.data?.capabilities.fileUploads)}
       onBack={() => setProjectId(undefined)} onOpen={setProjectId} />
@@ -265,12 +265,12 @@ export function CompanionApp({ credential, initialProjectId, onInitialProjectOpe
     }
     setReturnView(undefined);
     setTab(next);
-    if (next !== "library") setCollectionId(undefined);
   };
   return <div className={`app-shell ${isDemoCredential(credential) ? "is-demo" : ""}`}>
     {!connected && !noSavedProjects && !isDemoCredential(credential) && <div className="offline-connection-banner" role="status"><span>{t("The server is unreachable. Showing offline copies.")}</span><button className="text-button" disabled={checkingIdentity} onClick={() => void (verified ? status.refetch() : retryIdentity())}>{checkingIdentity ? <LoaderCircle className="spin" /> : t("Try again")}</button></div>}
-    <Suspense fallback={<ScreenFallback />}>{tab === "collections" ? <CollectionsScreen credential={credential} canWrite={canWrite} verified={connected} onSelect={(id) => { setCollectionId(id); setTab("library"); }} onOpen={setProjectId} /> : tab === "upload" ? <UploadScreen credential={credential} connected={connected} photosEnabled={canUploadPhotos} onOpen={setProjectId} onPreviewStl={onPreviewStl} /> : tab === "settings" ? <SettingsScreen credential={credential} status={connected ? status.data : undefined} syncFailed={syncFailed} onCredentialChange={onCredentialChange} onRefresh={() => status.refetch()} onUnpair={onUnpair} /> : noSavedProjects ? <main className="library-screen"><ErrorState error={status.error} retrying={status.isFetching} onRetry={() => void status.refetch()} /></main> : <LibraryScreen key={tab} credential={credential} tab={tab} selectedCollection={collectionId} verified={connected}
-      initialView={returnView} onCollection={setCollectionId} onOpen={(id, view) => { setReturnView(view); setProjectId(id); }} />}</Suspense>
+    <Suspense fallback={<ScreenFallback />}>{tab === "collections" ? <CollectionsScreen credential={credential} canWrite={canWrite} verified={connected} onSelect={(id) => { setReturnView({ filters: { collectionId: id }, scrollY: 0, stripOffset: 0 }); setTab("library"); }} onOpen={setProjectId} /> : tab === "upload" ? <UploadScreen credential={credential} connected={connected} photosEnabled={canUploadPhotos} onOpen={setProjectId} onPreviewStl={onPreviewStl} /> : tab === "settings" ? <SettingsScreen credential={credential} status={connected ? status.data : undefined} syncFailed={syncFailed} onCredentialChange={onCredentialChange} onRefresh={() => status.refetch()} onUnpair={onUnpair} /> : noSavedProjects ? <main className="library-screen"><ErrorState error={status.error} retrying={status.isFetching} onRetry={() => void status.refetch()} /></main> : <LibraryScreen key={tab} credential={credential} tab={tab} verified={connected}
+      nurbEnabled={status.data?.capabilities.nurbProjects === true}
+      initialView={returnView} onOpen={(id, view) => { setReturnView(view); setProjectId(id); }} />}</Suspense>
     <nav className="bottom-nav">{([
       ["library", "Library", LibraryBig], ["favorites", "Favorites", Heart], ["upload", "Capture", Camera], ["collections", "Collections", Boxes], ["settings", "Settings", Settings2]
     ] as Array<[Tab, string, typeof LibraryBig]>).map(([id, label, Icon]) => <button id={`nav-${id}`} key={id} aria-current={tab === id ? "page" : undefined} className={tab === id ? "is-active" : ""} onClick={() => chooseTab(id)}><Icon size={20} fill={id === "favorites" && tab === id ? "currentColor" : "none"} /><span>{t(label)}</span></button>)}</nav>

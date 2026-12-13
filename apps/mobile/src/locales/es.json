@@ -736,5 +736,18 @@
   "This device is no longer paired with the server": "Este dispositivo ya no está vinculado al servidor",
   "This device was removed locally. Revoke it on the server when you reconnect.": "El dispositivo se ha eliminado localmente. Revoca su acceso en el servidor cuando vuelvas a tener conexión.",
   "Could not connect to the server": "No se ha podido conectar con el servidor",
-  "Check your network and the server address in Settings. If your computer hosts the library, keep Volum open with Mobile access enabled.": "Comprueba la red y la dirección del servidor en Ajustes. Si la biblioteca está en el ordenador, mantén Volum abierto con el acceso móvil activado."
+  "Check your network and the server address in Settings. If your computer hosts the library, keep Volum open with Mobile access enabled.": "Comprueba la red y la dirección del servidor en Ajustes. Si la biblioteca está en el ordenador, mantén Volum abierto con el acceso móvil activado.",
+  "Library view": "Vista de la biblioteca",
+  "Host file": "Archivo en el anfitrión",
+  "Remove filter {name}": "Quitar el filtro {name}",
+  "Clear all": "Borrar todo",
+  "Download matching Volum projects.": "Descarga los proyectos de Volum que coincidan.",
+  "Couldn’t load all Nurb projects.": "No se han podido cargar todos los proyectos de Nurb.",
+  "Nurb · Read-only": "Nurb · Solo lectura",
+  "Exports in Volum": "Exportaciones en Volum",
+  "No indexed exports yet.": "Todavía no hay exportaciones indexadas.",
+  "To browse Nurb, update Volum Desktop and enable Settings → Mobile access → Share Nurb projects.": "Para ver los proyectos de Nurb, actualiza Volum Desktop y activa Ajustes → Acceso móvil → Compartir proyectos de Nurb.",
+  "indexed project": "proyecto indexado",
+  "indexed projects": "proyectos indexados",
+  "Added": "Añadido"
 }

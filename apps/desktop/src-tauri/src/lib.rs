@@ -65,6 +65,7 @@ pub fn run() {
             recovery::apply_pending_restore(&data_dir)?;
             let local_retired = remote_core::local_library_retired(&data_dir);
             let mut state = tauri::async_runtime::block_on(AppState::initialize(&data_dir))?;
+            state.nurb_data_dir = nurb::locations(app.handle()).ok().map(|(_, data)| data);
             state.nurb_folders = Some(Default::default());
             if !local_retired {
                 tauri::async_runtime::block_on(volum_server::seed_defaults(&state))?;
@@ -247,6 +248,7 @@ pub fn run() {
             companion_commands::set_companion_enabled,
             companion_commands::set_companion_organization_writes,
             companion_commands::set_companion_photo_uploads,
+            companion_commands::set_companion_share_nurb,
             companion_commands::set_companion_network,
             companion_commands::begin_companion_tailnet_sign_in,
             companion_commands::sign_out_companion_tailnet,

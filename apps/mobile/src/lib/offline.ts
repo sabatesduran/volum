@@ -9,7 +9,7 @@ const STORE_NAME = "projects";
 const SCOPES_STORE_NAME = "scopes";
 const MANIFEST_STORE = "manifests";
 const LIBRARY_STORE = "library";
-const DATABASE_VERSION = 4;
+const DATABASE_VERSION = 5;
 const MANIFEST_VERSION = 2;
 const MAX_PROJECT_BYTES = 250 * 1024 * 1024;
 const STORAGE_RESERVE_BYTES = 50 * 1024 * 1024;
@@ -43,7 +43,9 @@ function emitOfflineChange(retryScope = false) {
 
 interface OfflineLibraryItem {
   manifest: OfflineManifest;
-  detail: Omit<ProjectDetail, "assets" | "estimate">;
+  detail: Omit<ProjectDetail, "assets" | "estimate"> & {
+    fileIndex: Array<{ filename: string; extension: string }>;
+  };
   cover?: Blob;
 }
 
@@ -52,7 +54,8 @@ function indexProject(tx: IDBTransaction, snapshot: OfflineProjectSnapshot) {
   const { manifest, cover } = snapshot;
   const { assets, estimate, ...detail } = snapshot.detail;
   tx.objectStore(MANIFEST_STORE).put(manifest);
-  tx.objectStore(LIBRARY_STORE).put({ manifest, detail, cover } satisfies OfflineLibraryItem);
+  const fileIndex = assets.map(({ filename, extension }) => ({ filename, extension }));
+  tx.objectStore(LIBRARY_STORE).put({ manifest, detail: { ...detail, fileIndex }, cover } satisfies OfflineLibraryItem);
 }
 
 function database(): Promise<IDBDatabase> {
@@ -62,8 +65,10 @@ function database(): Promise<IDBDatabase> {
       const store = request.result.objectStoreNames.contains(STORE_NAME)
         ? request.transaction!.objectStore(STORE_NAME)
         : request.result.createObjectStore(STORE_NAME, { keyPath: "manifest.key" });
-      request.result.createObjectStore(MANIFEST_STORE, { keyPath: "key" }).createIndex("serverId", "serverId");
-      request.result.createObjectStore(LIBRARY_STORE, { keyPath: "manifest.key" }).createIndex("serverId", "manifest.serverId");
+      if (event.oldVersion < 4) {
+        request.result.createObjectStore(MANIFEST_STORE, { keyPath: "key" }).createIndex("serverId", "serverId");
+        request.result.createObjectStore(LIBRARY_STORE, { keyPath: "manifest.key" }).createIndex("serverId", "manifest.serverId");
+      }
       if (event.oldVersion > 0) {
         const cursor = store.openCursor();
         cursor.onsuccess = () => {

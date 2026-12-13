@@ -6,6 +6,7 @@ pub mod events;
 pub mod geometry;
 pub mod indexing;
 pub mod library_migration;
+pub mod nurb;
 pub mod parsers;
 pub mod previews;
 pub mod project_docs;

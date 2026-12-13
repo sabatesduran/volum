@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 pub struct AppState {
     pub pool: SqlitePool,
     pub data_dir: PathBuf,
+    pub nurb_data_dir: Option<PathBuf>,
     pub nurb_folders: Option<crate::indexing::nurb::FolderIndex>,
     pub scans: Arc<RwLock<HashMap<String, ScanStatus>>>,
     pub pauses: Arc<RwLock<HashMap<String, Arc<AtomicBool>>>>,
@@ -84,6 +85,7 @@ impl AppState {
         Ok(Self {
             pool,
             data_dir: data_dir.to_path_buf(),
+            nurb_data_dir: None,
             nurb_folders: None,
             scans: Arc::new(RwLock::new(HashMap::new())),
             pauses: Arc::new(RwLock::new(HashMap::new())),

@@ -103,12 +103,16 @@ function seedVersionOne(value: OfflineProjectSnapshot) {
   });
 }
 
-function seedSnapshot(value: OfflineProjectSnapshot, version: 2 | 3) {
+function seedSnapshot(value: OfflineProjectSnapshot, version: 2 | 3 | 4) {
   return new Promise<void>((resolve, reject) => {
     const request = indexedDB.open(databaseName, version);
     request.onupgradeneeded = () => {
       request.result.createObjectStore("projects", { keyPath: "manifest.key" });
-      if (version === 3) request.result.createObjectStore("scopes", { keyPath: "key" });
+      if (version >= 3) request.result.createObjectStore("scopes", { keyPath: "key" });
+      if (version >= 4) {
+        request.result.createObjectStore("manifests", { keyPath: "key" }).createIndex("serverId", "serverId");
+        request.result.createObjectStore("library", { keyPath: "manifest.key" }).createIndex("serverId", "manifest.serverId");
+      }
     };
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
@@ -222,10 +226,14 @@ describe("offline project repository", () => {
     expect(await listOfflineManifests("server-a")).toEqual([legacy.manifest]);
   });
 
-  it.each([2, 3] as const)("indexes version %i snapshots without loading saved meshes in library queries", async (version) => {
+  it.each([2, 3, 4] as const)("indexes version %i snapshots without loading saved meshes in library queries", async (version) => {
     await deleteOfflineDatabase();
     const legacy = snapshot("server-a", "saved", "2026-01-01T10:00:00Z");
     legacy.viewerMesh = new Uint8Array([5, 6, 7]).buffer;
+    legacy.detail.assets.push({
+      id: "secondary", filename: "hinge.stp", extension: "stp", byteSize: 24,
+      missing: false, metadata: {}, modifiedAt: legacy.detail.modifiedAt, parseStatus: "ready", role: "source",
+    });
     legacy.cover = new Blob(["cover"]);
     legacy.photoThumbnails = [{ photoId: "photo", blob: new Blob(["photo"]) }];
     await seedSnapshot(legacy, version);
@@ -240,6 +248,7 @@ describe("offline project repository", () => {
     expect(item).not.toHaveProperty("photoThumbnails");
     expect(item).not.toHaveProperty("documentation");
     expect(item.detail).not.toHaveProperty("assets");
+    expect(item.detail.fileIndex).toEqual([{ filename: "hinge.stp", extension: "stp" }]);
     expect((await getOfflineProject("server-a", "saved"))?.viewerMesh).toEqual(legacy.viewerMesh);
     expect(await listOfflineScopes("server-a")).toEqual([]);
   });

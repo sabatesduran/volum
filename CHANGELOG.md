@@ -2,6 +2,23 @@
 
 All notable changes to Volum are documented here.
 
+## [0.4.1] - 2026-12-13
+
+### Nurb on mobile
+
+- Browse Nurb projects on your phone, including designs without exports. Search by project or part name, switch between saved previews and open linked exports from a single card.
+- Update both Volum Desktop and the mobile app to 0.4.1. On the host, enable **Settings → Mobile access → Share Nurb projects**, then pull down to refresh the mobile library. Sharing is off by default. All paired devices can read the shared cards. Source code and local paths stay on the host.
+
+### Mobile library
+
+- Review active filters above the grid and remove them individually. **Show projects** applies your choices. Closing the sheet discards unfinished changes.
+- **Recent** starts with the projects you opened most recently. When you filter by format, the card shows the matching file type and the online viewer opens that file when available.
+- Offline search and format filters now include secondary files. STP and STEP appear under the same filter.
+
+### Downloads
+
+- Android checksum files now refer to the downloaded APK by filename, so you can verify it directly from the download folder.
+
 ## [0.4.0] - 2026-12-12
 
 ### Before upgrading
@@ -103,6 +120,7 @@ All notable changes to Volum are documented here.
 - Model cards no longer overlap after a library finishes loading or the grid is resized.
 - Linux filesystem reads no longer trigger continuous rescans or leave the library stuck on “Building previews.”
 
+[0.4.1]: https://github.com/sabatesduran/volum/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/sabatesduran/volum/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/sabatesduran/volum/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/sabatesduran/volum/compare/v0.1.10...v0.2.0

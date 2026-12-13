@@ -147,6 +147,8 @@ struct CompanionConfig {
     organization_writes: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     photo_uploads: Option<bool>,
+    #[serde(default)]
+    share_nurb: bool,
     #[serde(default = "default_network_mode")]
     network_mode: String,
     #[serde(default)]
@@ -196,6 +198,7 @@ pub struct CompanionStatus {
     pub devices: Vec<CompanionDevice>,
     pub organization_writes: bool,
     pub photo_uploads: bool,
+    pub share_nurb: bool,
     pub network_mode: String,
     pub bind_address: Option<String>,
     pub public_url: Option<String>,
@@ -264,6 +267,7 @@ struct ServerStatus {
 #[serde(rename_all = "camelCase")]
 struct ServerCapabilities {
     read_library: bool,
+    nurb_projects: bool,
     organization_writes: bool,
     photo_uploads: bool,
     file_uploads: bool,
@@ -1434,6 +1438,7 @@ impl CompanionController {
             devices: inner.config.devices.iter().map(public_device).collect(),
             organization_writes: inner.config.organization_writes,
             photo_uploads: inner.config.photo_uploads.unwrap_or(false),
+            share_nurb: inner.config.share_nurb,
             network_mode: inner.config.network_mode.clone(),
             bind_address: inner.config.bind_address.clone(),
             public_url: inner.config.public_url.clone(),
@@ -1461,6 +1466,16 @@ impl CompanionController {
         let mut inner = self.inner.lock().await;
         inner.config.photo_uploads = Some(enabled);
         persist_config(&inner.config_path, &inner.config)?;
+        drop(inner);
+        Ok(self.status().await)
+    }
+
+    pub async fn set_share_nurb(&self, enabled: bool) -> CompanionResult<CompanionStatus> {
+        let mut inner = self.inner.lock().await;
+        let mut config = inner.config.clone();
+        config.share_nurb = enabled;
+        persist_config(&inner.config_path, &config)?;
+        inner.config = config;
         drop(inner);
         Ok(self.status().await)
     }
@@ -1700,6 +1715,8 @@ impl CompanionController {
 fn companion_router(state: ApiState, web_dir: Option<PathBuf>) -> Router {
     let protected = Router::new()
         .route("/api/v1/status", get(api_status))
+        .route("/api/v1/nurb/projects", get(list_nurb_projects))
+        .route("/api/v1/nurb/previews/{id}", get(nurb_preview))
         .route("/api/v1/device", delete(revoke_current_device))
         .route(
             "/api/v1/projects",
@@ -2629,6 +2646,7 @@ async fn api_status(State(state): State<ApiState>) -> Result<Json<ServerStatus>,
         library_revision: library_revision.to_string(),
         capabilities: ServerCapabilities {
             read_library: true,
+            nurb_projects: shared_nurb_dir(&state.library, &inner).is_some(),
             organization_writes: inner.config.organization_writes,
             photo_uploads: inner.config.photo_uploads.unwrap_or(false),
             file_uploads: inner.config.organization_writes,
@@ -2641,6 +2659,41 @@ async fn api_status(State(state): State<ApiState>) -> Result<Json<ServerStatus>,
             incremental_sync: true,
         },
     }))
+}
+
+fn shared_nurb_dir<'a>(library: &'a AppState, inner: &ControllerInner) -> Option<&'a FilePath> {
+    library
+        .nurb_data_dir
+        .as_deref()
+        .filter(|_| inner.config.share_nurb && !inner.headless)
+}
+
+async fn require_nurb(state: &ApiState) -> Result<&FilePath, ApiError> {
+    let inner = state.controller.lock().await;
+    shared_nurb_dir(&state.library, &inner)
+        .ok_or_else(|| ApiError::from_library("Nurb not available".into()))
+}
+
+async fn list_nurb_projects(
+    State(state): State<ApiState>,
+) -> Result<Json<crate::nurb::Library>, ApiError> {
+    let data = require_nurb(&state).await?;
+    crate::nurb::library(&state.library, data)
+        .await
+        .map(Json)
+        .map_err(|_| ApiError::from_library("Could not read Nurb projects".into()))
+}
+
+async fn nurb_preview(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let data = require_nurb(&state).await?;
+    let bytes = crate::nurb::preview(data, &id)
+        .await
+        .map_err(|_| ApiError::from_library("Preview not available".into()))?;
+    binary_response(bytes, "image/png", &headers)
 }
 
 async fn require_organization_writes(state: &ApiState) -> Result<(), ApiError> {
@@ -4992,6 +5045,7 @@ fn load_config(path: &FilePath) -> CompanionResult<CompanionConfig> {
             devices: Vec::new(),
             organization_writes: false,
             photo_uploads: Some(false),
+            share_nurb: false,
             network_mode: default_new_network_mode(),
             bind_address: None,
             public_url: None,
@@ -5588,6 +5642,7 @@ mod tests {
                 devices: Vec::new(),
                 organization_writes: true,
                 photo_uploads: Some(true),
+                share_nurb: false,
                 network_mode: default_network_mode(),
                 bind_address: None,
                 public_url: None,
@@ -6474,6 +6529,98 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nurb_requires_pairing_and_desktop_opt_in_and_never_returns_paths() {
+        let (directory, mut state, token) = authenticated_test_state().await;
+        let data = directory.path();
+        let mut writer = sqlx::ConnectOptions::connect(
+            &sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(data.join("nurb.db"))
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap();
+        sqlx::raw_sql("
+            CREATE TABLE projects (id TEXT, name TEXT, created_at TEXT, touched_at TEXT, folder INTEGER);
+            CREATE TABLE parts (project_id TEXT, kind TEXT, name TEXT, title TEXT, current_revision_id TEXT);
+            CREATE TABLE build_runs (id TEXT, revision_id TEXT, status TEXT, started_at TEXT, render BLOB);
+            INSERT INTO projects VALUES ('a','Draft','2026','2026',1);
+            INSERT INTO parts VALUES ('a','part','bolt',NULL,'rev');
+            INSERT INTO build_runs VALUES ('png','rev','ok','1',X'89504E470D0A1A0A');
+        ").execute(&mut writer).await.unwrap();
+        state.library.nurb_data_dir = Some(data.to_owned());
+        let index = indexing::nurb::FolderIndex::default();
+        index.write().await.insert(
+            "root".into(),
+            vec![indexing::nurb::Folder {
+                path: data.join("library/private/Bracket"),
+                parts: vec!["hinge".into()],
+                exports: vec![],
+            }],
+        );
+        state.library.nurb_folders = Some(index);
+        let router = companion_router(state.clone(), None);
+        let get = |path: &str, credential: &str| {
+            router.clone().oneshot(authenticated_request(
+                Method::GET,
+                path,
+                credential,
+                Body::empty(),
+            ))
+        };
+        let list = "/api/v1/nurb/projects";
+        let preview = "/api/v1/nurb/previews/png";
+        assert_eq!(
+            get(list, &token).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        state.controller.lock().await.config.share_nurb = true;
+        assert_eq!(
+            get(list, "bad").await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            get(preview, "bad").await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let status = response_json(get("/api/v1/status", &token).await.unwrap()).await;
+        assert_eq!(status["capabilities"]["nurbProjects"], true);
+        let result = response_json(get(list, &token).await.unwrap()).await;
+        assert_eq!(result["projects"][0]["parts"][0]["previewId"], "png");
+        assert_eq!(result["folders"][0]["name"], "Bracket");
+        assert!(!result.to_string().contains("private"));
+        assert!(!result.to_string().contains("path"));
+        let image = get(preview, &token).await.unwrap();
+        assert_eq!(image.headers()[header::CONTENT_TYPE], "image/png");
+        assert_eq!(
+            get("/api/v1/nurb/previews/stale", &token)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        sqlx::query("DROP TABLE parts")
+            .execute(&mut writer)
+            .await
+            .unwrap();
+        let result = response_json(get(list, &token).await.unwrap()).await;
+        assert_eq!(result["databaseUnavailable"], true);
+        assert_eq!(result["folders"][0]["name"], "Bracket");
+        state.controller.lock().await.headless = true;
+        assert_eq!(
+            get(list, &token).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        state.controller.lock().await.headless = false;
+        state.controller.lock().await.config.share_nurb = false;
+        assert_eq!(
+            get(preview, &token).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        let status = response_json(get("/api/v1/status", &token).await.unwrap()).await;
+        assert_eq!(status["capabilities"]["nurbProjects"], false);
+    }
+
+    #[tokio::test]
     async fn router_applies_write_scope_downgrades_without_blocking_reads() {
         let (_directory, state, token) = authenticated_test_state().await;
         let router = companion_router(state.clone(), None);
@@ -6846,6 +6993,7 @@ mod tests {
 
         let config = load_config(&path).unwrap();
         assert_eq!(config.photo_uploads, Some(true));
+        assert!(!config.share_nurb);
         assert_eq!(config.network_mode, "system-tailscale");
         assert_eq!(config.tailnet_hostname, "volum");
         let persisted: serde_json::Value =

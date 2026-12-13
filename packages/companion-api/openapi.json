@@ -966,6 +966,63 @@
           }
         }
       }
+    },
+    "/api/v1/nurb/projects": {
+      "get": {
+        "operationId": "listNurbProjects",
+        "responses": {
+          "200": {
+            "description": "Read-only Nurb cards without local paths or source files.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NurbLibrary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Sharing disabled or item unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/nurb/previews/{id}": {
+      "get": {
+        "operationId": "getNurbPreview",
+        "responses": {
+          "200": {
+            "description": "PNG from the current revision of a Nurb part.",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Sharing disabled or item unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -1094,6 +1151,10 @@
           },
           "incrementalSync": {
             "type": "boolean"
+          },
+          "nurbProjects": {
+            "type": "boolean",
+            "description": "The Desktop host has enabled read-only Nurb sharing for paired devices."
           }
         }
       },
@@ -1231,6 +1292,122 @@
           },
           "qrPayload": {
             "type": "string"
+          }
+        }
+      },
+      "NurbProject": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "addedAt",
+          "modifiedAt",
+          "parts"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "addedAt": {
+            "type": "string"
+          },
+          "modifiedAt": {
+            "type": "string"
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "previewId": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "NurbFolder": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "parts",
+          "models"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "name"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "extension": {
+                  "type": "string"
+                },
+                "modifiedAt": {
+                  "type": "string"
+                },
+                "assetId": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "NurbLibrary": {
+        "type": "object",
+        "required": [
+          "projects",
+          "folders",
+          "databaseUnavailable"
+        ],
+        "properties": {
+          "projects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NurbProject"
+            }
+          },
+          "folders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NurbFolder"
+            }
+          },
+          "databaseUnavailable": {
+            "type": "boolean"
           }
         }
       }

@@ -63,6 +63,10 @@ export function SettingsScreen({
   const [appVersion, setAppVersion] = useState(packageVersion);
   const language = useLanguage();
   const demo = isDemoCredential(credential);
+  // The host count covers indexed Volum records, before grouping Nurb exports.
+  const projectLabel = status?.capabilities.nurbProjects
+    ? (status.projectCount === 1 ? t("indexed project") : t("indexed projects"))
+    : t(status?.projectCount === 1 ? "project" : "projects");
   const offline = useQuery({
     queryKey: ["offline-manifests", credential.serverId],
     queryFn: () => listOfflineManifests(credential.serverId),
@@ -212,7 +216,7 @@ export function SettingsScreen({
       <span className={status ? "settings-icon is-online" : "settings-icon"}><Wifi /></span>
       <div>
         <strong>{credential.serverName}</strong>
-        <small>{status ? `${status.projectCount} ${t(status.projectCount === 1 ? "project" : "projects")} · ${t("Connected")}` : t("Offline")}</small>
+        <small>{status ? `${status.projectCount} ${projectLabel} · ${t("Connected")}` : t("Offline")}</small>
       </div>
       <div className="server-address">
         <label htmlFor="server-url">{t("Server address")}</label>

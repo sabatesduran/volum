@@ -42,3 +42,27 @@ describe("local libraries", () => {
     expect(filterLocalProjects(index, params).map((item) => item.id)).toEqual(["project-flexi-rex", "project-nasa-wrench"]);
   });
 });
+
+describe("offline search and sorting", () => {
+  it("finds secondary files, STEP aliases, prefix words across fields and nested folders", () => {
+    const project = { ...sampleProjects[0], displayName: "Café bracket", folderId: "nested",
+      assets: undefined, fileIndex: [{ filename: "Left-hinge.stp", extension: "stp" }] };
+    const params = new URLSearchParams("format=step&search=cafe+hin&folderId=parent");
+    const folders = [{ id: "nested", parentId: "parent", name: "nested", modelCount: 1 }];
+    expect(filterLocalProjects([project], params, folders)).toEqual([project]);
+    params.set("search", "cafe-hinge-absent");
+    expect(filterLocalProjects([project], params, folders)).toEqual([]);
+  });
+
+  it("orders recently opened projects by most recent use, then modified date and name", () => {
+    const base = sampleProjects[0];
+    const projects = [
+      { ...base, displayName: "B", modifiedAt: "2024" },
+      { ...base, displayName: "Draft", lastOpenedAt: undefined },
+      { ...base, displayName: "A", modifiedAt: "2024" },
+      { ...base, displayName: "C", modifiedAt: "2025" },
+    ];
+    expect(filterLocalProjects(projects, new URLSearchParams("sort=opened&recent=true"))
+      .map(item => item.displayName)).toEqual(["C", "A", "B"]);
+  });
+});

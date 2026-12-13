@@ -35,6 +35,8 @@ For **folder projects**, link the folder containing `parts/` in **Settings → L
 
 A project can appear before its first export. Volum treats a Nurb database project and a separate folder checkout as independent copies, even if they have the same name. An isolated STL or 3MF may lack enough information to identify its origin.
 
+To let paired devices browse these cards, turn on **Settings → Mobile access → Share Nurb projects**. See [Browse Nurb projects on mobile](../companion/use#browse-nurb-projects) for what gets shared.
+
 ## Managed libraries
 
 In a managed library, Volum owns a predictable layout:

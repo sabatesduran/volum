@@ -1,6 +1,6 @@
 [package]
 name = "volum-companion"
-version = "0.4.0"
+version = "0.4.1"
 description = "Volum Companion for iOS and Android"
 authors = ["Volum contributors"]
 edition = "2021"

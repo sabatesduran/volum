@@ -36,6 +36,7 @@ export type ServerCapabilities = {
   "liveEvents": boolean;
   "originalFiles"?: boolean;
   "incrementalSync"?: boolean;
+  "nurbProjects"?: boolean;
 };
 
 export type ServerStatus = {
@@ -73,4 +74,34 @@ export type PairingInfo = {
   "expiresAt": string;
   "transport": "tailscale-http" | "private-http" | "https";
   "qrPayload": string;
+};
+
+export type NurbProject = {
+  "id": string;
+  "name": string;
+  "addedAt": string;
+  "modifiedAt": string;
+  "parts": Array<{
+  "name": string;
+  "previewId"?: string;
+}>;
+};
+
+export type NurbFolder = {
+  "id": string;
+  "name": string;
+  "parts": Array<string>;
+  "models": Array<{
+  "id": string;
+  "name": string;
+  "extension"?: string;
+  "modifiedAt"?: string;
+  "assetId"?: string;
+}>;
+};
+
+export type NurbLibrary = {
+  "projects": Array<NurbProject>;
+  "folders": Array<NurbFolder>;
+  "databaseUnavailable": boolean;
 };

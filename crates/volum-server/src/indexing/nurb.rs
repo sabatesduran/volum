@@ -18,8 +18,8 @@ pub struct Folder {
     pub exports: Vec<String>,
 }
 
-// Rebuilt on desktop scans. No source, project details or Nurb paths in the
-// Volum database, backups, or Companion protocol.
+// Rebuilt on desktop scans. Never persist in Volum or backups. Only share
+// names and export references with opted-in clients, never paths or source.
 pub type FolderIndex = Arc<RwLock<HashMap<String, Vec<Folder>>>>;
 
 #[derive(Default)]

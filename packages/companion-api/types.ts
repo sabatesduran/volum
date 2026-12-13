@@ -24,6 +24,7 @@ export interface ServerStatus {
   libraryRevision: string;
   capabilities: {
     readLibrary: boolean;
+    nurbProjects?: boolean;
     organizationWrites: boolean;
     photoUploads: boolean;
     fileUploads: boolean;
@@ -47,12 +48,15 @@ export interface UploadResult {
   byteSize: number;
 }
 
+export type { NurbLibrary, NurbProject, NurbFolder } from "./generated";
+
 export interface ProjectSummary {
   id: string;
   storageMode?: "managed" | "linked";
   displayName: string;
   folderId: string;
   folderName: string;
+  relativeFolder?: string;
   primaryAssetId?: string;
   primaryExtension: string;
   favorite: boolean;
@@ -207,6 +211,7 @@ export interface SmartCollectionRule {
 }
 
 export interface FolderSummary {
+  relativePath?: string;
   id: string;
   parentId?: string;
   name: string;

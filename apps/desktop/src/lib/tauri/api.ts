@@ -288,6 +288,7 @@ const localApi = {
   companionStatus: () => command<CompanionStatus>("get_companion_status"),
   setCompanionEnabled: (enabled: boolean) => command<CompanionStatus>("set_companion_enabled", { enabled }),
   setCompanionOrganizationWrites: (enabled: boolean) => command<CompanionStatus>("set_companion_organization_writes", { enabled }),
+  setCompanionShareNurb: (enabled: boolean) => command<CompanionStatus>("set_companion_share_nurb", { enabled }),
   setCompanionPhotoUploads: (enabled: boolean) => command<CompanionStatus>("set_companion_photo_uploads", { enabled }),
   setCompanionNetwork: (mode: CompanionStatus["networkMode"], bindAddress?: string, publicUrl?: string, tailnetHostname?: string) => command<CompanionStatus>("set_companion_network", { mode, bindAddress, publicUrl, tailnetHostname }),
   beginCompanionTailnetSignIn: (hostname?: string, authKey?: string) => command<CompanionStatus>("begin_companion_tailnet_sign_in", { hostname, authKey }),

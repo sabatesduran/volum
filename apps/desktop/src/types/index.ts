@@ -495,6 +495,7 @@ export interface CompanionStatus {
   devices: CompanionDevice[];
   organizationWrites: boolean;
   photoUploads: boolean;
+  shareNurb: boolean;
   networkMode: "embedded-tailscale" | "system-tailscale" | "cloudflare-tunnel" | "custom";
   bindAddress?: string;
   publicUrl?: string;

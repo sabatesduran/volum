@@ -279,6 +279,40 @@ describe("saved companion credentials", () => {
     expect(await screen.findByText("Cached project")).toBeTruthy();
     expect(screen.getByText("The server is unreachable. Showing offline copies.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Filter and sort" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "Format" }), { target: { value: "step" } });
+    fireEvent.click(screen.getByRole("button", { name: "Show projects" }));
+    expect(await screen.findByText("No projects found")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Remove filter STEP" }));
+    expect(await screen.findByText("Cached project")).toBeTruthy();
+    expect(mocks.requestJson).not.toHaveBeenCalled();
+  });
+
+  it("only requests shared Nurb cards when advertised and drops them when sharing stops", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    mocks.loadCredential.mockResolvedValueOnce(credential);
+    mocks.listOfflineManifests.mockResolvedValue([]);
+    let enabled: boolean | undefined;
+    mocks.requestJson.mockImplementation(async (_credential: Credential, path: string) => {
+      if (path === "/api/v1/status") return { libraryRevision: "1", capabilities: { nurbProjects: enabled } };
+      if (path.startsWith("/api/v1/projects?")) return { total: 1, items: [offlineSnapshot.detail] };
+      if (path === "/api/v1/nurb/projects") return {
+        projects: [], folders: [{ id: "nurb1", name: "Hinge", parts: ["pin"], models: [] }], databaseUnavailable: false,
+      };
+      return [];
+    });
+    renderApp(client);
+    expect(await screen.findByText("1 project")).toBeTruthy();
+    expect(mocks.requestJson).not.toHaveBeenCalledWith(credential, "/api/v1/nurb/projects");
+    enabled = true;
+    await client.invalidateQueries({ queryKey: ["status"] });
+    fireEvent.click(await screen.findByText("Hinge"));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    enabled = false;
+    await client.invalidateQueries({ queryKey: ["status"] });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByText("Hinge")).toBeNull();
+    expect(screen.getByText("1 project")).toBeTruthy();
   });
 
   it("switches to saved projects on a live disconnect and restores the server list after retry", async () => {

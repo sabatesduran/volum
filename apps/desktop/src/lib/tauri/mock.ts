@@ -96,6 +96,7 @@ let companionStatus: CompanionStatus = {
   port: 43821,
   organizationWrites: false,
   photoUploads: false,
+  shareNurb: false,
   networkMode: "embedded-tailscale",
   tailnetAvailable: true,
   tailnetState: "signed-out",
@@ -167,6 +168,10 @@ export async function mockInvoke<T>(command: string, args: Record<string, unknow
     }
     case "set_companion_organization_writes": {
       companionStatus = { ...companionStatus, organizationWrites: Boolean(args.enabled) };
+      return companionStatus as T;
+    }
+    case "set_companion_share_nurb": {
+      companionStatus = { ...companionStatus, shareNurb: Boolean(args.enabled) };
       return companionStatus as T;
     }
     case "set_companion_photo_uploads": {

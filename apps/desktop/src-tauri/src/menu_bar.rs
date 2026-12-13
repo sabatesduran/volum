@@ -695,6 +695,7 @@ mod tests {
             ],
             organization_writes: false,
             photo_uploads: false,
+            share_nurb: false,
             network_mode: "system-tailscale".into(),
             bind_address: None,
             public_url: None,

@@ -736,5 +736,18 @@
   "This device is no longer paired with the server": "This device is no longer paired with the server",
   "This device was removed locally. Revoke it on the server when you reconnect.": "This device was removed locally. Revoke it on the server when you reconnect.",
   "Could not connect to the server": "Could not connect to the server",
-  "Check your network and the server address in Settings. If your computer hosts the library, keep Volum open with Mobile access enabled.": "Check your network and the server address in Settings. If your computer hosts the library, keep Volum open with Mobile access enabled."
+  "Check your network and the server address in Settings. If your computer hosts the library, keep Volum open with Mobile access enabled.": "Check your network and the server address in Settings. If your computer hosts the library, keep Volum open with Mobile access enabled.",
+  "Library view": "Library view",
+  "Host file": "Host file",
+  "Remove filter {name}": "Remove filter {name}",
+  "Clear all": "Clear all",
+  "Download matching Volum projects.": "Download matching Volum projects.",
+  "Couldn’t load all Nurb projects.": "Couldn’t load all Nurb projects.",
+  "Nurb · Read-only": "Nurb · Read-only",
+  "Exports in Volum": "Exports in Volum",
+  "No indexed exports yet.": "No indexed exports yet.",
+  "To browse Nurb, update Volum Desktop and enable Settings → Mobile access → Share Nurb projects.": "To browse Nurb, update Volum Desktop and enable Settings → Mobile access → Share Nurb projects.",
+  "indexed project": "indexed project",
+  "indexed projects": "indexed projects",
+  "Added": "Added"
 }

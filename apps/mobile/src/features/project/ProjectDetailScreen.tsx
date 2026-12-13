@@ -19,6 +19,7 @@ import {
   formatArea, formatBytes, formatDate, formatDateTime, formatDuration, formatMoney,
   formatNumber, formatVolume,
 } from "../../lib/format";
+import { fileFormat } from "../../lib/localProjects";
 import { localizedError, t } from "../../lib/i18n";
 import {
   applyOptimisticProjectChanges, optimisticProjectMutation,
@@ -74,7 +75,7 @@ function CustomValueControl({ field, value, busy, onSave }: { field: CustomField
   return <div className="custom-value-editor"><label><span>{field.name}{field.unit ? ` · ${field.unit}` : ""}</span>{field.fieldType === "boolean" ? <select value={draft} onChange={(event) => setDraft(event.target.value)}><option value="">{t("Not set")}</option><option value="true">{t("Yes")}</option><option value="false">{t("No")}</option></select> : field.fieldType === "select" ? <select value={draft} onChange={(event) => setDraft(event.target.value)}><option value="">{t("Not set")}</option>{field.options.map((option) => <option key={option} value={option}>{option}</option>)}</select> : <input type={field.fieldType === "number" ? "number" : field.fieldType === "date" ? "date" : field.fieldType === "url" ? "url" : "text"} value={draft} step={field.fieldType === "number" ? "any" : undefined} onChange={(event) => setDraft(event.target.value)} />}</label><button aria-label={t("Save {name}", { name: field.name })} disabled={busy || draft === serialized || (field.fieldType === "number" && Boolean(draft) && !Number.isFinite(Number(draft)))} onClick={save}>{busy ? <LoaderCircle className="spin" /> : <Check />}</button></div>;
 }
 
-export function ProjectDetailScreen({ credential, id, connected = true, canWrite: writesAllowed, photosEnabled, filesEnabled, onBack, onOpen }: { credential: Credential; id: string; connected?: boolean; canWrite: boolean; photosEnabled: boolean; filesEnabled: boolean; onBack: () => void; onOpen: (id: string) => void }) {
+export function ProjectDetailScreen({ credential, id, preferredFormat, connected = true, canWrite: writesAllowed, photosEnabled, filesEnabled, onBack, onOpen }: { credential: Credential; id: string; preferredFormat?: string; connected?: boolean; canWrite: boolean; photosEnabled: boolean; filesEnabled: boolean; onBack: () => void; onOpen: (id: string) => void }) {
   const queryClient = useQueryClient();
   const photoInput = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
@@ -141,7 +142,11 @@ export function ProjectDetailScreen({ credential, id, connected = true, canWrite
   const canUploadFiles = live && filesEnabled && project?.storageMode !== "linked";
   const demo = isDemoCredential(credential);
   const visibleCollections = canWrite ? collections.data : collections.data?.filter((item) => project?.collectionIds.includes(item.id));
-  const defaultViewerAsset = project?.assets.find((asset) => asset.id === project.primaryAssetId && !asset.missing)
+  const primary = project?.assets.find(asset => asset.id === project.primaryAssetId && !asset.missing);
+  const preferred = live && preferredFormat && fileFormat(primary?.extension) !== preferredFormat
+    ? project?.assets.find(asset => !asset.missing && fileFormat(asset.extension) === preferredFormat)
+    : undefined;
+  const defaultViewerAsset = preferred ?? primary
     ?? project?.assets.find((asset) => ["stl", "3mf", "obj", "step", "stp"].includes(asset.extension.toLowerCase()) && !asset.missing);
   const viewerAsset = project?.assets.find((asset) => asset.id === viewerAssetId && !asset.missing) ?? defaultViewerAsset;
   const viewerPlates = viewerAsset?.metadata.threeMf?.plates ?? [];
@@ -551,9 +556,11 @@ export function ProjectDetailScreen({ credential, id, connected = true, canWrite
   };
   if (!project && ((connected && detail.isPending) || offline.isPending)) return <main className="detail-screen"><button className="round-button" data-mobile-back aria-label={t("Back to library")} onClick={onBack}><ArrowLeft /></button><div className="center-state" role="status" aria-label={t("Loading project")}><LoaderCircle className="spin" /></div></main>;
   if (!project) return <main className="detail-screen"><button className="round-button" data-mobile-back aria-label={t("Back to library")} onClick={onBack}><ArrowLeft /></button><ErrorState error={detail.error} retrying={detail.isFetching} onRetry={() => void detail.refetch()} /></main>;
-  const dimensions = project.dimensionsMm ?? project.assets.find((asset) => asset.metadata.dimensionsMm)?.metadata.dimensionsMm;
+  const dimensions = viewerAsset && viewerAsset.id !== project.primaryAssetId
+    ? viewerAsset.metadata.dimensionsMm
+    : project.dimensionsMm ?? primary?.metadata.dimensionsMm;
   const totalBytes = project.assets.reduce((total, asset) => total + asset.byteSize, 0);
-  const projectFormat = (project.primaryExtension || "PROJECT").toUpperCase();
+  const projectFormat = (fileFormat(viewerAsset?.extension || project.primaryExtension) || "PROJECT").toUpperCase();
   if (workshopMode && docs) return <WorkshopScreen credential={credential} project={project} documentation={docs} offlinePhotos={offlinePhotoMap} onBack={() => setWorkshopMode(false)} />;
   if (photoRoomOpen && viewerAsset) return <Suspense fallback={<div className="center-state" role="status"><LoaderCircle className="spin" /></div>}><MobilePhotoRoom
     title={project.displayName}

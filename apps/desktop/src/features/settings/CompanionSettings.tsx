@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Camera, Check, ChevronDown, CircleAlert, Cloud, Copy, ExternalLink, Globe2, KeyRound, Laptop, LoaderCircle, PencilLine, QrCode, Settings2, ShieldCheck, Smartphone, Trash2, Wifi, WifiOff } from "lucide-react";
+import { Boxes, Camera, Check, ChevronDown, CircleAlert, Cloud, Copy, ExternalLink, Globe2, KeyRound, Laptop, LoaderCircle, PencilLine, QrCode, Settings2, ShieldCheck, Smartphone, Trash2, Wifi, WifiOff } from "lucide-react";
 import QRCode from "qrcode";
 import { Dialog } from "../../components/Dialog";
 import { ExperimentalBadge } from "../../components/ExperimentalBadge";
@@ -163,6 +163,12 @@ export function CompanionSettings() {
     onSuccess: (next) => { queryClient.setQueryData(["companion-status"], next); setError(""); },
     onError: (reason) => setError(reason instanceof Error ? reason.message : String(reason))
   });
+  const nurbToggle = useMutation({
+    networkMode: "always",
+    mutationFn: (enabled: boolean) => api.setCompanionShareNurb(enabled),
+    onSuccess: (next) => { queryClient.setQueryData(["companion-status"], next); setError(""); },
+    onError: (reason) => setError(reason instanceof Error ? reason.message : String(reason))
+  });
   const savedNetworkMode = status?.networkMode;
   const savedBindAddress = status?.bindAddress;
   const savedPublicUrl = status?.publicUrl;
@@ -210,7 +216,7 @@ export function CompanionSettings() {
     (networkMode === "embedded-tailscale" && tailnetHostname !== (status.tailnetHostname || "volum")) ||
     (tunnel && publicUrl !== (status.publicUrl ?? "")) ||
     (networkMode === "custom" && (bindAddress !== (status.bindAddress ?? "") || publicUrl !== (status.publicUrl ?? ""))));
-  const networkBusy = !status || writeToggle.isPending || photoToggle.isPending || toggle.isPending || networkMutation.isPending || tailnetSignIn.isPending || tailnetSignOut.isPending;
+  const networkBusy = !status || writeToggle.isPending || photoToggle.isPending || nurbToggle.isPending || toggle.isPending || networkMutation.isPending || tailnetSignIn.isPending || tailnetSignOut.isPending;
   const canStartTailnet = status?.tailnetAvailable && (!status.enabled || status.networkMode !== "embedded-tailscale" || status.tailnetState === "signed-out" || status.tailnetState === "stopped" || status.tailnetState === "error");
   const failure = error || (statusError instanceof Error ? statusError.message : statusError) || status?.lastError;
   const pendingSignIn = status?.tailnetState === "needs-login";
@@ -350,6 +356,18 @@ export function CompanionSettings() {
           aria-checked={status.photoUploads}
           disabled={networkBusy}
           onClick={() => photoToggle.mutate(!status.photoUploads)}
+        ><span /></button>
+      </div>}
+      {status?.enabled && <div className="companion-permission">
+        <span className="companion-permission__icon"><Boxes size={17} /></span>
+        <div><strong>{t("Share Nurb projects")}</strong><small>{t("Let paired devices see project and part names, saved previews and linked exports from your local Nurb library. Source code stays on this computer.")}</small></div>
+        <button
+          className={`settings-switch ${status.shareNurb ? "is-on" : ""}`}
+          role="switch"
+          aria-label={t("Share Nurb projects")}
+          aria-checked={status.shareNurb}
+          disabled={networkBusy}
+          onClick={() => nurbToggle.mutate(!status.shareNurb)}
         ><span /></button>
       </div>}
       {failure && connection.tone !== "is-error" && <div className="form-error" role="alert">{failure}</div>}

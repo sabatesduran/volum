@@ -370,10 +370,9 @@ html:has(.sheet-scrim), body:has(.sheet-scrim) { overflow: hidden; }
 .mobile-sheet > header { gap: 8px; overflow-wrap: anywhere; }
 .mobile-sheet .round-button { flex-shrink: 0; }
 @media (max-height: 720px) and (min-height: 450px) {
-  .filter-sheet { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; max-height: 96%; }
+  .filter-sheet { max-height: 96%; }
   .filter-sheet > header { margin-bottom: 12px; }
-  .filter-sheet .sheet-field-grid { overflow-y: auto; overscroll-behavior: contain; gap: 10px 9px; padding: 3px; margin: -3px; }
-  .filter-sheet .sheet-field select { height: 44px; }
+  .filter-sheet .sheet-field-grid { gap: 10px 9px; }
   .filter-sheet__actions { margin-top: 12px; }
   .filter-sheet__actions button { font-size: 13px; }
 }
@@ -451,3 +450,52 @@ html:has(.sheet-scrim), body:has(.sheet-scrim) { overflow: hidden; }
   .fullscreen-viewer:has(.project-object-inspector) { flex-direction: row; }
   .fullscreen-viewer .project-object-inspector { width: min(46%, 340px); max-height: 100%; align-self: center; }
 }
+
+/* Library filters and read-only Nurb projects */
+.filter-sheet { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; }
+.filter-sheet .sheet-field-grid { overflow-y: auto; overscroll-behavior: contain; padding-block: 3px; margin-block: -3px; }
+.filter-sheet .sheet-field { position: relative; }
+.filter-sheet .sheet-field select { appearance: none; -webkit-appearance: none; height: 44px; text-overflow: ellipsis; padding-right: 32px; }
+.filter-sheet .sheet-field::after {
+  content: ""; pointer-events: none; position: absolute; right: 15px; bottom: 20px;
+  width: 7px; height: 7px; border: solid var(--reading-muted); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+}
+@media (max-width: 360px) {
+  .filter-sheet__actions { grid-template-columns: 1fr 1.8fr; }
+  .filter-sheet__actions .button { font-size: 13px; }
+  .filter-sheet__actions .button svg { display: none; }
+}
+.filter-preset { font-size: 13px; overflow-wrap: anywhere; color: var(--reading-muted); }
+.filter-preset:empty { display: none; }
+.active-filters, .active-filters > div { display: flex; align-items: center; gap: 6px; }
+.active-filters { margin: 10px 0; }
+.active-filters > div { min-width: 0; flex-wrap: wrap; }
+.collection-strip + .active-filters { margin-top: -10px; }
+.active-filters button { flex-shrink: 0; max-width: 100%; min-height: 44px; font-size: 12px; }
+.active-filters button:not(.text-button) {
+  display: flex; align-items: center; gap: 5px; padding: 0 8px; color: var(--ink);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface)); border-radius: 12px;
+}
+@media (max-width: 360px) {
+  .active-filters button:not(.text-button) { padding-inline: 6px; gap: 3px; }
+}
+.active-filters span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.active-filters svg { color: var(--reading-muted); flex-shrink: 0; }
+.active-filters + .scope-offline, .nurb-warning + .scope-offline { margin-top: 12px; }
+.active-filters + .project-grid { margin-top: 10px; }
+.project-card__missing { position: absolute; top: 34px; left: 8px; padding: 4px 6px; border-radius: 5px; background: var(--surface); color: var(--danger); font-size: 11px; font-weight: 700; }
+.nurb-warning { display: flex; gap: 8px; align-items: center; justify-content: space-between; font-size: 13px; margin: 12px 0; }
+.nurb-warning button { flex-shrink: 0; }
+.nurb-image img { object-fit: contain; }
+.nurb-sheet { overflow-wrap: anywhere; }
+.nurb-sheet .project-image { border-radius: 14px; max-height: 38dvh; }
+.nurb-sheet .project-image img { object-fit: contain; }
+.nurb-sheet h3 { font-size: 15px; margin: 20px 0 8px; }
+.nurb-sheet p { color: var(--reading-muted); font-size: 14px; }
+.nurb-parts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 16px; }
+.nurb-parts > * { display: flex; align-items: center; max-width: 100%; padding: 8px 12px; border-radius: 10px; background: var(--surface-subtle); color: var(--ink); font-size: 14px; }
+.nurb-parts button { min-height: 44px; border: 1px solid var(--border); }
+.nurb-parts [aria-pressed=true] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, var(--surface)); }
+.nurb-export { width: 100%; min-height: 48px; display: flex; gap: 10px; align-items: center; border-top: 1px solid var(--border); background: transparent; color: var(--ink); text-align: left; }
+.nurb-export span { flex: 1; }
+.nurb-export small { color: var(--reading-muted); }

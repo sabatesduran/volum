@@ -26,11 +26,13 @@ Start with the Desktop app on one computer. When you need more, the same library
 > [!NOTE]
 > Volum Companion and the dedicated server are in early access. Test server workflows with a non-critical library and keep independent backups.
 
-## Upgrading to 0.4.0
+## Upgrading to 0.4.1
+
+To browse [Nurb projects on mobile](https://volum.didac.dev/docs/companion/use#browse-nurb-projects), update Desktop and the mobile app, then enable **Settings → Mobile access → Share Nurb projects** on the host. Sharing is read-only and off by default. This update also adds removable mobile filters and improves offline search.
 
 Back up the library database, original models and photos before opening the new version. On a NAS, back up both `/config` and `/library`. Update the host before paired clients.
 
-Volum 0.4.0 retires imports from MakerWorld and Printables. Your existing files stay in the library. Source filters become tags and saved weights remain editable. See the [release notes](CHANGELOG.md) and [server recovery guide](https://volum.didac.dev/docs/server/update-and-recover) before upgrading.
+If you are upgrading from a version before 0.4.0, note that Volum has retired imports from MakerWorld and Printables. Your existing files stay in the library. Source filters become tags and saved weights remain editable. See the [release notes](CHANGELOG.md) and [server recovery guide](https://volum.didac.dev/docs/server/update-and-recover) before upgrading.
 
 ## Why Volum
 

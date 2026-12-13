@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   openExternal: vi.fn(),
   setCompanionNetwork: vi.fn(),
   setCompanionEnabled: vi.fn(),
+  setCompanionShareNurb: vi.fn(),
   revokeCompanionDevice: vi.fn(),
   createCompanionPairing: vi.fn(),
   generateQr: vi.fn(),
@@ -23,7 +24,7 @@ vi.mock("qrcode", () => ({ default: { toDataURL: mocks.generateQr } }));
 
 const status: CompanionStatus = {
   enabled: false, running: false, serverId: "server", port: 80, devices: [],
-  organizationWrites: false, photoUploads: false, networkMode: "embedded-tailscale",
+  organizationWrites: false, photoUploads: false, shareNurb: false, networkMode: "embedded-tailscale",
   tailnetAvailable: true, tailnetState: "signed-out", tailnetHostname: "volum",
 };
 
@@ -108,6 +109,18 @@ describe("Companion Tailscale setup", () => {
     await screen.findByText("Network settings saved.");
     expect(mocks.setCompanionNetwork).toHaveBeenCalledWith("cloudflare-tunnel", undefined, publicUrl, undefined);
     expect(mocks.beginCompanionTailnetSignIn).not.toHaveBeenCalled();
+  });
+
+  it("shares Nurb only on request, independently of write permissions", async () => {
+    const running = { ...status, enabled: true, running: true };
+    mocks.companionStatus.mockResolvedValue(running);
+    mocks.setCompanionShareNurb.mockResolvedValue({ ...running, shareNurb: true });
+    render(<QueryClientProvider client={new QueryClient()}><CompanionSettings /></QueryClientProvider>);
+    const toggle = await screen.findByRole("switch", { name: "Share Nurb projects", checked: false });
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+    expect(mocks.setCompanionShareNurb).toHaveBeenCalledWith(true);
+    expect(screen.getByRole("switch", { name: "Allow organization changes", checked: false })).toBeTruthy();
   });
 
   it("uses the chosen network only after saving it", async () => {

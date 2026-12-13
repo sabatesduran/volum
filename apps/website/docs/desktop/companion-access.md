@@ -48,6 +48,8 @@ Enter a private IP assigned to this computer under **Listen on this private IP**
 
 **Allow organization changes** controls edits to projects and documentation, plus managed file uploads. **Allow photo uploads** independently permits adding photos. Leave both disabled for browsing only.
 
+**Share Nurb projects** separately allows all paired devices to read local project and part names, saved previews and links to indexed exports. It starts disabled. See [Browse Nurb projects](../companion/use#browse-nurb-projects).
+
 ## Pair a device
 
 1. Choose **Pair a device**. Check the address and edit it if this client needs another route to the same host.
